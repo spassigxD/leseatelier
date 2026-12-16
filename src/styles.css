@@ -173,6 +173,7 @@ button.current-chapter span { overflow: hidden; text-overflow: ellipsis; }
 
 .reader { position: relative; display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); min-height: 0; min-width: 0; }
 .reader-viewport { position: relative; min-height: 0; overflow: auto; overscroll-behavior: contain; touch-action: pan-y pinch-zoom; }
+.reader[data-double='false'] .reader-viewport { scrollbar-gutter: stable both-edges; }
 .reader[data-zoomed='true'] .reader-viewport { touch-action: auto; }
 .reader-sizing { display: flex; width: max-content; min-width: 100%; min-height: 100%; padding: 17px 13px 21px; }
 .book {
@@ -235,8 +236,7 @@ button.current-chapter span { overflow: hidden; text-overflow: ellipsis; }
 .book[data-turn='loading'] [data-layer='incoming'] { visibility: hidden; }
 .book[data-turn='playing'] [data-layer='outgoing'] { pointer-events: none; }
 .book[data-turn='playing'][data-direction='next'] [data-layer='outgoing'] [data-side='right'],
-.book[data-turn='playing'][data-direction='prev'] [data-layer='outgoing'] [data-side='left'],
-.reader[data-double='false'] .book[data-turn='playing'] [data-layer='outgoing'] { visibility: hidden; }
+.book[data-turn='playing'][data-direction='prev'] [data-layer='outgoing'] [data-side='left'] { visibility: hidden; }
 .reader[data-double='true'] .book[data-turn='playing'][data-direction='next'] [data-layer='outgoing'] [data-side='left'],
 .reader[data-double='true'] .book[data-turn='playing'][data-direction='prev'] [data-layer='outgoing'] [data-side='right'] {
   animation: reveal-page var(--turn-ms) step-end forwards;
@@ -253,7 +253,6 @@ button.current-chapter span { overflow: hidden; text-overflow: ellipsis; }
   transform-origin: left center;
 }
 .reader[data-double='true'] .book[data-direction='next'] .turn-sheet { left: var(--leaf-w); }
-.reader[data-double='false'] .turn-sheet { --finish-angle: 90deg; }
 .turn-face {
   position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; border-radius: 3px;
   background: var(--paper); backface-visibility: hidden;
@@ -268,6 +267,37 @@ button.current-chapter span { overflow: hidden; text-overflow: ellipsis; }
 @keyframes reveal-page { 0% { opacity: 1; } 84%, 100% { opacity: 0; } }
 @keyframes turn-next { from { transform: rotateY(0deg); } to { transform: rotateY(calc(-1 * var(--finish-angle))); } }
 @keyframes turn-prev { from { transform: rotateY(0deg); } to { transform: rotateY(var(--finish-angle)); } }
+
+/* The single-page desk never takes its size from an incoming page. Each leaf
+   lays itself out as it will after the turn, including differently sized PDFs. */
+.reader-sizing[data-single='true'] { width: 100%; padding: 0; }
+.single-book {
+  display: grid; width: 100%; height: auto; margin: 0; perspective: none; overflow: clip;
+}
+.reader[data-double='false'][data-zoomed='true'] .reader-sizing { width: max-content; }
+.single-book::before, .single-book::after { display: none; }
+.single-book .spread-layer {
+  position: relative; inset: auto; width: 100%; min-height: var(--stage-h);
+  justify-content: center; align-items: center; padding: 17px 13px 21px;
+}
+.single-book .spread-layer:not([data-layer='current']) {
+  position: absolute; inset: 0 0 auto; z-index: 0; visibility: hidden; pointer-events: none;
+}
+.single-book .spread-layer[data-single-revealed] { visibility: visible; }
+.single-book .page-slot {
+  flex: none; width: max-content; height: auto; overflow: visible;
+  box-shadow: 0 1px 5px var(--shadow), 0 11px 22px -12px var(--shadow);
+}
+.single-book .paper { width: max-content; height: auto; border-radius: inherit; }
+.single-book:is([data-single-phase='dragging'], [data-single-phase='settling'], [data-single-phase='returning']) [data-layer='current'] .page-slot {
+  will-change: transform;
+}
+.single-book[data-single-direction='next'][data-single-phase] [data-layer='current'] .page-slot {
+  box-shadow: 8px 1px 15px -7px var(--shadow), 0 2px 6px var(--shadow);
+}
+.single-book[data-single-direction='prev'][data-single-phase] [data-layer='current'] .page-slot {
+  box-shadow: -8px 1px 15px -7px var(--shadow), 0 2px 6px var(--shadow);
+}
 
 .reader-footer {
   position: relative; z-index: 4; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; min-height: 55px;

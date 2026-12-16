@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { expect, test, type CDPSession, type Page } from '@playwright/test';
+import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -8,6 +8,19 @@ const next = (page: Page) => page.getByRole('button', { name: 'Nächste Seite', 
 const current = (page: Page) => page.locator('[data-layer="current"]');
 const count = (page: Page, label: string) => page.getByRole('button', { name: `Zu Seite springen (${label})` });
 const preference = (page: Page, name: string) => page.getByRole('switch', { name: new RegExp(name) });
+const stage = (page: Page) => page.locator('.single-book');
+const neighbor = (page: Page) => stage(page).locator('[data-single-revealed]');
+
+function touch(cdp: CDPSession, x: number, y: number) {
+  const send = (type: 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel', dx?: number, dy = 0) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: dx === undefined ? [] : [{ x: Math.round(x + dx), y: Math.round(y + dy) }] });
+  return { start: () => send('touchStart', 0), move: (dx: number, dy?: number) => send('touchMove', dx, dy),
+    end: () => send('touchEnd'), cancel: () => send('touchCancel') };
+}
+
+async function displacement(page: Page) {
+  return current(page).locator('.page-slot').evaluate((node) => new DOMMatrixReadOnly(getComputedStyle(node).transform).m41);
+}
 
 async function openDemo(page: Page) {
   await page.goto('/');
@@ -54,12 +67,17 @@ test('renders real PDF pages, turns them and opens the selected chapter', async 
   await expect(count(page, single ? 'Seite 1 von 8' : 'Seite 1–2 von 8')).toBeVisible();
 
   await next(page).click();
-  await expect(page.locator('.book')).toHaveAttribute('data-turn', 'playing');
-  const outgoingWidth = await page.locator('[data-layer="outgoing"] [data-rendered="true"] canvas').last().evaluate((canvas: HTMLCanvasElement) => canvas.style.width || canvas.getBoundingClientRect().width);
-  const turnCanvas = page.locator('.turn-front canvas');
-  expect(await turnCanvas.evaluate((canvas: HTMLCanvasElement) => parseFloat(canvas.style.width))).toBeCloseTo(Number(outgoingWidth), 0);
-  expect(await turnCanvas.evaluate((canvas: HTMLCanvasElement) => canvas.width)).toBeGreaterThan(100);
-  await expect.poll(() => page.locator('.turn-sheet').evaluate((element) => getComputedStyle(element).transform)).toMatch(/^matrix3d/);
+  if (single) {
+    await expect(stage(page)).toHaveAttribute('data-single-phase', 'settling');
+    await expect(page.locator('.turn-sheet')).toHaveCount(0);
+  } else {
+    await expect(page.locator('.book')).toHaveAttribute('data-turn', 'playing');
+    const outgoingWidth = await page.locator('[data-layer="outgoing"] [data-rendered="true"] canvas').last().evaluate((canvas: HTMLCanvasElement) => canvas.style.width || canvas.getBoundingClientRect().width);
+    const turnCanvas = page.locator('.turn-front canvas');
+    expect(await turnCanvas.evaluate((canvas: HTMLCanvasElement) => parseFloat(canvas.style.width))).toBeCloseTo(Number(outgoingWidth), 0);
+    expect(await turnCanvas.evaluate((canvas: HTMLCanvasElement) => canvas.width)).toBeGreaterThan(100);
+    await expect.poll(() => page.locator('.turn-sheet').evaluate((element) => getComputedStyle(element).transform)).toMatch(/^matrix3d/);
+  }
   await expect(current(page).locator('[data-rendered="true"]').first()).toBeVisible();
   await expect(count(page, single ? 'Seite 2 von 8' : 'Seite 3–4 von 8')).toBeVisible();
 
@@ -89,6 +107,7 @@ test('remembers dark mode and disabled animation, and honors reduced motion', as
   await next(page).click();
   await expect(count(page, single ? 'Seite 2 von 8' : 'Seite 3–4 von 8')).toBeVisible();
   await expect(page.locator('.turn-sheet')).toHaveCount(0);
+  await expect(page.locator('[data-single-phase], [data-single-revealed]')).toHaveCount(0);
   await expect(page.locator('.book')).not.toHaveAttribute('data-test-flashed', 'true');
   await page.reload();
   await expect(count(page, single ? 'Seite 2 von 8' : 'Seite 3–4 von 8')).toBeVisible();
@@ -102,13 +121,15 @@ test('remembers dark mode and disabled animation, and honors reduced motion', as
   await page.keyboard.press('ArrowRight');
   await expect(count(page, single ? 'Seite 3 von 8' : 'Seite 5–6 von 8')).toBeVisible();
   await expect(page.locator('.turn-sheet')).toHaveCount(0);
+  await expect(page.locator('[data-single-phase], [data-single-revealed]')).toHaveCount(0);
 });
 
 test('imports, reorders, edits and deletes real local chapters, and reads them offline', async ({ page, context, browserName }, info) => {
   test.skip(info.project.name !== 'desktop-chromium', 'The complete offline storage and edit scenario is run in Chromium.');
   await openDemo(page);
   const network: string[] = [];
-  page.on('request', (request) => { if (!request.url().startsWith('http://127.0.0.1:4173/')) network.push(request.url()); });
+  const origin = new URL(page.url()).origin;
+  page.on('request', (request) => { if (!request.url().startsWith(`${origin}/`)) network.push(request.url()); });
   await page.getByRole('button', { name: 'PDF hinzufügen', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Ein neues Buch' });
   const landscape = await PDFDocument.create();
@@ -169,16 +190,55 @@ test('imports, reorders, edits and deletes real local chapters, and reads them o
   expect(network).toEqual([]);
 });
 
-test('swipes through one-page layouts on touch screens', async ({ page, context }, info) => {
-  test.skip(info.project.name !== 'phone-chromium', 'Uses the Chromium touch input protocol.');
+test('follows a held touch both ways, reveals the prefetched page, and cancels without changing position', async ({ page, context }, info) => {
+  test.skip(!['phone-chromium', 'tablet-chromium'].includes(info.project.name), 'Uses the Chromium touch input protocol.');
   await openDemo(page);
   const cdp = await context.newCDPSession(page);
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 310, y: 410 }] });
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 245, y: 415 }] });
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 133, y: 420 }] });
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  const bounds = (await current(page).locator('canvas').boundingBox())!;
+  const forward = touch(cdp, bounds.x + bounds.width * .75, bounds.y + bounds.height * .5);
+  await expect(stage(page).locator('[data-layer="neighbor"] [data-pdf-page="2"]')).toHaveAttribute('data-finished', 'true');
+  await forward.start();
+  await forward.move(-55, 2);
+  await expect.poll(() => displacement(page)).toBe(-55);
+  await expect(neighbor(page).locator('[data-pdf-page="2"] canvas')).toBeVisible();
+  await expect(neighbor(page).locator('.textLayer')).toBeEmpty();
+  await expect(neighbor(page)).toHaveAttribute('inert', '');
+  await expect(count(page, 'Seite 1 von 8')).toBeVisible();
+  await forward.move(-165, 4);
+  await expect.poll(() => displacement(page)).toBe(-165);
+  await forward.end();
   await expect(count(page, 'Seite 2 von 8')).toBeVisible();
-  await expect(current(page).locator('.pdf-page')).toHaveCount(1);
+  await expect(current(page).locator('.textLayer')).toContainText('Der Aufbruch');
+
+  const backward = touch(cdp, bounds.x + bounds.width * .25, bounds.y + bounds.height * .45);
+  await backward.start();
+  await backward.move(72);
+  await expect.poll(() => displacement(page)).toBe(72);
+  await expect(neighbor(page).locator('[data-pdf-page="1"] canvas')).toBeVisible();
+  await backward.move(-35);
+  await expect.poll(() => displacement(page)).toBe(-35);
+  await expect(neighbor(page).locator('[data-pdf-page="3"] canvas')).toBeVisible();
+  await backward.move(8);
+  await expect.poll(() => displacement(page)).toBe(8);
+  await backward.end();
+  await expect(stage(page)).not.toHaveAttribute('data-single-phase', /.+/);
+  await expect.poll(() => displacement(page)).toBe(0);
+  await expect(count(page, 'Seite 2 von 8')).toBeVisible();
+
+  await backward.start();
+  await backward.move(165);
+  await expect.poll(() => displacement(page)).toBe(165);
+  await backward.cancel();
+  await expect(stage(page)).not.toHaveAttribute('data-single-phase', /.+/);
+  await expect(count(page, 'Seite 2 von 8')).toBeVisible();
+
+  await backward.start();
+  await backward.move(165);
+  await expect(neighbor(page).locator('[data-pdf-page="1"] canvas')).toBeVisible();
+  await backward.end();
+  await expect(count(page, 'Seite 1 von 8')).toBeVisible();
+  await page.reload();
+  await expect(current(page).locator('.textLayer')).toContainText('Wanderungen');
 });
 
 test('imports a PDF from the mobile toolbar and reopens it after reload', async ({ page }, info) => {
@@ -196,6 +256,115 @@ test('imports a PDF from the mobile toolbar and reopens it after reload', async 
   await page.reload();
   await expect(count(page, 'Seite 2 von 4')).toBeVisible();
   await expect(current(page).locator('.textLayer')).toContainText('Ein anderer Blick');
+});
+
+test('shows correctly fitted mixed-aspect PDF pixels during a held turn and preserves the exact fit at commit', async ({ page, context }, info) => {
+  test.skip(info.project.name !== 'phone-chromium', 'Uses Chromium touch input and CSS-pixel screenshot sampling.');
+  await openDemo(page);
+  const document = await PDFDocument.create();
+  document.addPage([580, 820]).drawRectangle({ x: 0, y: 0, width: 580, height: 820, color: rgb(.2, .4, .7) });
+  document.addPage([820, 370]).drawRectangle({ x: 0, y: 0, width: 820, height: 370, color: rgb(.78, .31, .22) });
+  await page.getByRole('button', { name: 'PDF hinzufügen', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Ein neues Buch' });
+  await editor.locator('input[type=file]').setInputFiles({
+    name: 'Hoch- und Querformat.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await document.save()),
+  });
+  await editor.getByRole('button', { name: 'Buch erstellen' }).click();
+  const canvas = current(page).locator('canvas');
+  await expect(current(page).locator('[data-rendered="true"]')).toBeVisible();
+  const original = (await canvas.boundingBox())!;
+  expect(original.width / original.height).toBeCloseTo(580 / 820, 2);
+  await expect(stage(page).locator('[data-layer="neighbor"] [data-pdf-page="2"]')).toHaveAttribute('data-finished', 'true');
+  const cdp = await context.newCDPSession(page);
+  const drag = touch(cdp, original.x + original.width * .75, original.y + original.height * .5);
+  await drag.start();
+  await drag.move(-170);
+  await expect.poll(() => displacement(page)).toBe(-170);
+  const preview = (await neighbor(page).locator('canvas').boundingBox())!;
+  expect(preview.width / preview.height).toBeCloseTo(820 / 370, 2);
+  expect(preview.y).toBeGreaterThan(original.y);
+  const sample = await page.screenshot({ scale: 'css', clip: {
+    x: Math.floor(preview.x + preview.width * .8), y: Math.floor(preview.y + preview.height * .5), width: 1, height: 1,
+  } });
+  const pixel = await page.evaluate(async (data) => {
+    const bitmap = await createImageBitmap(new Blob([Uint8Array.from(data)], { type: 'image/png' }));
+    const context = new OffscreenCanvas(1, 1).getContext('2d')!;
+    context.drawImage(bitmap, 0, 0);
+    return Array.from(context.getImageData(0, 0, 1, 1).data);
+  }, [...sample]);
+  expect(pixel).toEqual([199, 79, 56, 255]);
+  await drag.end();
+  await expect(count(page, 'Seite 2 von 2')).toBeVisible();
+  expect(await canvas.boundingBox()).toEqual(preview);
+
+  // A two-finger gesture must not finish the horizontal turn owned by
+  // the first finger. Chromium is free to handle it as a native pinch.
+  await expect(stage(page).locator('[data-layer="neighbor"] [data-pdf-page="1"]')).toHaveAttribute('data-finished', 'true');
+  const firstFinger = { x: 100, y: 380, id: 1 };
+  const secondFinger = { x: 230, y: 420, id: 2 };
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [firstFinger] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ ...firstFinger, x: 157 }] });
+  await expect.poll(() => displacement(page)).toBe(57);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ ...firstFinger, x: 157 }, secondFinger] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await expect(stage(page)).not.toHaveAttribute('data-single-phase', /.+/);
+  await expect(count(page, 'Seite 2 von 2')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Vorherige Seite', exact: true }).tap();
+  await expect(count(page, 'Seite 1 von 2')).toBeVisible();
+  for (let i = 0; i < 3; i++) await page.getByRole('button', { name: 'Vergrößern', exact: true }).tap();
+  await expect.poll(() => canvas.evaluate((node) => node.clientHeight)).toBeGreaterThan(original.height * 1.9);
+  const vertical = touch(cdp, 190, 580);
+  await vertical.start();
+  await vertical.move(4, -85);
+  await vertical.move(4, -200);
+  await vertical.end();
+  await expect.poll(() => page.locator('.reader-viewport').evaluate((node) => node.scrollTop)).toBeGreaterThan(80);
+  await expect(count(page, 'Seite 1 von 2')).toBeVisible();
+});
+
+test('keeps the existing PDF visible while a cold chapter loads, and invalidates a held turn on resize', async ({ page, context }, info) => {
+  test.skip(info.project.name !== 'phone-chromium', 'Uses an intercepted network PDF and Chromium touch input.');
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let requested = false;
+  await page.route('**/beispiel/ueber-dem-tal.pdf', async (route) => {
+    requested = true;
+    await held;
+    await route.continue();
+  });
+  await openDemo(page);
+  await count(page, 'Seite 1 von 8').click();
+  await page.getByRole('spinbutton').fill('4');
+  await page.getByRole('button', { name: 'Los', exact: true }).click();
+  await expect(current(page).locator('[data-pdf-page="4"][data-rendered="true"]')).toBeVisible();
+  await expect.poll(() => requested).toBe(true);
+  const cdp = await context.newCDPSession(page);
+  const drag = touch(cdp, 300, 410);
+  try {
+    await drag.start();
+    await drag.move(-170);
+    await expect(stage(page)).toHaveAttribute('data-single-phase', 'tracking');
+    await expect(neighbor(page)).toHaveCount(0);
+    await expect.poll(() => displacement(page)).toBe(0);
+    await drag.end();
+    await expect(stage(page)).toHaveAttribute('data-single-phase', 'waiting');
+    await expect(count(page, 'Seite 4 von 8')).toBeVisible();
+    await watchForBlankSpread(page);
+  } finally { release(); }
+  await expect(count(page, 'Seite 5 von 8')).toBeVisible();
+  await expect(current(page).locator('.textLayer')).toContainText('Über dem Tal');
+  await expect(stage(page)).not.toHaveAttribute('data-test-flashed', 'true');
+
+  await expect(stage(page).locator('[data-layer="neighbor"] [data-chapter-id="tal"][data-pdf-page="2"]')).toHaveAttribute('data-finished', 'true');
+  await drag.start();
+  await drag.move(-170);
+  await expect(neighbor(page).locator('canvas')).toBeVisible();
+  await page.setViewportSize({ width: 430, height: 910 });
+  await expect(stage(page)).not.toHaveAttribute('data-single-phase', /.+/);
+  await drag.end();
+  await expect(count(page, 'Seite 5 von 8')).toBeVisible();
+  await expect.poll(() => displacement(page)).toBe(0);
 });
 
 test('keeps the document and page controls reachable when the library toggles', async ({ page }, info) => {
@@ -288,6 +457,30 @@ test('turns the book from either side on desktop and ignores drags or modified c
   await expect(current(page).locator('.textLayer')).toContainText('Der Aufbruch');
   await left().click({ position: { x: leaf.width * .2, y: leaf.height * .5 } });
   await expect(current(page).locator('.textLayer')).toContainText('Wanderungen');
+});
+
+test('shares the single-page slide between desktop clicks and keys, and handles rapid input without losing selection', async ({ page }, info) => {
+  test.skip(!info.project.name.startsWith('desktop'), 'Desktop mouse and keyboard sequences.');
+  await openDemo(page);
+  await page.getByRole('button', { name: 'Einzelseite', exact: true }).click();
+  await expect(stage(page).locator('[data-layer="neighbor"] [data-pdf-page="2"]')).toHaveAttribute('data-finished', 'true');
+  const canvas = (await current(page).locator('canvas').boundingBox())!;
+  await page.mouse.click(canvas.x + canvas.width * .86, canvas.y + 32);
+  await expect(stage(page)).toHaveAttribute('data-single-phase', 'settling');
+  await expect(stage(page)).toHaveAttribute('data-single-direction', 'next');
+  await page.keyboard.press('ArrowRight');
+  await expect(count(page, 'Seite 3 von 8')).toBeVisible();
+  await expect(current(page).locator('.textLayer')).toContainText('Am Waldrand');
+
+  await page.keyboard.press('ArrowLeft');
+  await expect(stage(page)).toHaveAttribute('data-single-direction', 'prev');
+  await expect(count(page, 'Seite 2 von 8')).toBeVisible();
+  const title = current(page).getByText('Der Aufbruch', { exact: true });
+  await title.dblclick({ position: { x: 6, y: 6 } });
+  await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe('Der');
+  await page.keyboard.press('ArrowRight');
+  await expect(count(page, 'Seite 2 von 8')).toBeVisible();
+  await expect(stage(page)).not.toHaveAttribute('data-single-phase', /.+/);
 });
 
 test('keeps the dark interface while showing original PDF colors', async ({ page }) => {

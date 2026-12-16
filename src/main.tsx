@@ -210,7 +210,7 @@ function App() {
         {warning && <div className="app-warning" role="status">{warning}<button className="icon-button" aria-label="Meldung schließen" onClick={() => setWarning('')}><X size={16} /></button></div>}
         {loaded ? <Reader key={book.id} book={book} position={position} animate={settings.animation && !reduced} canSpread={spreadSpace}
           singlePage={settings.singlePage} onSinglePage={(singlePage) => updateSettings({ ...settings, singlePage })}
-          darkPaper={settings.dark && settings.darkPaper} onPosition={updatePosition} /> : <p className="splash" role="status">
+          dark={settings.dark} darkPaper={settings.dark && settings.darkPaper} onPosition={updatePosition} /> : <p className="splash" role="status">
           {libraryBlocked ? 'Schließe ältere Leseatelier-Tabs oder App-Fenster, damit die lokale Bibliothek aktualisiert werden kann.' : 'Die Bibliothek wird geöffnet …'}
         </p>}
       </main>

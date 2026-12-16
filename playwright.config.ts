@@ -1,12 +1,14 @@
 import { defineConfig, devices } from '@playwright/test';
 
+const baseURL = process.env.READER_URL || 'http://127.0.0.1:4173';
+
 export default defineConfig({
   testDir: './tests',
   fullyParallel: true,
-  use: { baseURL: 'http://127.0.0.1:4173', trace: 'retain-on-failure' },
-  webServer: {
+  use: { baseURL, trace: 'retain-on-failure' },
+  webServer: process.env.READER_URL ? undefined : {
     command: 'npm run preview -- --host 127.0.0.1 --port 4173 --strictPort',
-    url: 'http://127.0.0.1:4173',
+    url: baseURL,
     reuseExistingServer: true,
   },
   projects: [

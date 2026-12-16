@@ -15,6 +15,18 @@ type Entry = {
 
 const PIXEL_BUDGET = 14_000_000;
 
+// Single pages are fitted with their own PDF geometry before rasterization.
+// The same viewport is used behind the moving page and after promotion.
+type SingleFit = { roomy: boolean; zoom: number };
+
+function singleScale(width: number, height: number, base: PageViewport, { roomy, zoom }: SingleFit) {
+  const available = Math.max(80, width - (width >= 675 ? 56 : 26));
+  const fitHeight = Math.max(80, height - 38) * base.width / base.height;
+  const spreadLeaf = Math.min(available / 2, fitHeight, 560);
+  const fitWidth = Math.min(available, Math.max(fitHeight, roomy ? spreadLeaf * 1.2 : 0), 680);
+  return fitWidth * zoom / base.width;
+}
+
 function darken(source: HTMLCanvasElement) {
   const canvas = window.document.createElement('canvas');
   canvas.width = source.width;
@@ -51,9 +63,9 @@ export class PageCache {
 
   constructor(private shelf: PdfShelf) {}
 
-  acquire(chapter: Chapter, number: number, width: number, height: number, darkPaper: boolean) {
+  acquire(chapter: Chapter, number: number, width: number, height: number, darkPaper: boolean, singleFit?: SingleFit) {
     const density = Math.min(2.5, window.devicePixelRatio || 1);
-    const key = `${chapter.id}:${number}:${width}:${height}:${density}`;
+    const key = `${chapter.id}:${number}:${width}:${height}:${density}:${singleFit?.roomy}:${singleFit?.zoom}`;
     let entry = this.entries.get(key);
     if (entry) {
       this.entries.delete(key);
@@ -67,7 +79,8 @@ export class PageCache {
           const page = await document.getPage(number);
           if (created.cancelled) throw new Error('Render abgebrochen.');
           const base = page.getViewport({ scale: 1 });
-          const viewport = page.getViewport({ scale: Math.min(width / base.width, height / base.height) });
+          const scale = singleFit ? singleScale(width, height, base, singleFit) : Math.min(width / base.width, height / base.height);
+          const viewport = page.getViewport({ scale });
           const pixels = Math.min(density, Math.sqrt(7_500_000 / (viewport.width * viewport.height)));
           const canvas = window.document.createElement('canvas');
           canvas.width = Math.max(1, Math.floor(viewport.width * pixels));
