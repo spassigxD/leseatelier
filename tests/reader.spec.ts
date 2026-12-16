@@ -343,12 +343,31 @@ for (const dark of [false, true]) {
     await expect(book).not.toHaveAttribute('data-turn', /.+/);
     await expect(count(page, 'Seite 3–4 von 8')).toBeVisible();
 
+    const first = { x: Math.round(bounds.x + bounds.width * .1), y: Math.round(pointY), id: 1 };
+    const second = { x: first.x + 250, y: first.y + 42, id: 2 };
+    const moved = { ...first, x: first.x + 97 };
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [first] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [moved] });
+    await expect(book).toHaveAttribute('data-turn', 'dragging');
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [moved, second] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect(book).not.toHaveAttribute('data-turn', /.+/);
+    await expect(count(page, 'Seite 3–4 von 8')).toBeVisible();
+
     await backward.start();
     await backward.move(168);
     await expect(book).toHaveAttribute('data-direction', 'prev');
     await backward.end();
     await expect(count(page, 'Seite 1–2 von 8')).toBeVisible();
     await expect(current(page).locator('.textLayer').first()).toContainText('Wanderungen');
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(book.locator('[data-layer="neighbor"]')).toHaveCount(0);
+    await forward.start();
+    await forward.move(-150);
+    await expect(movingFace(page)).toHaveCount(0);
+    await forward.end();
+    await expect(count(page, 'Seite 3–4 von 8')).toBeVisible();
   });
 }
 
