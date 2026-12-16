@@ -430,6 +430,7 @@ export function Reader({ book, position, animate, canSpread, singlePage, dark, d
     singleMotion.sync({
       enabled: singleAnimated && !marking && !notesOpen,
       scope: `${book.id}:${space.width}:${space.height}:${canSpread}:${dark}:${darkPaper}`,
+      book, position,
       requestedKey: settled.key, visibleKey: visible.key, stage: spread.current,
       targets: {
         next: singleTargets.next && singleNeighbors.next ? { position: singleTargets.next, key: singleNeighbors.next.key } : undefined,

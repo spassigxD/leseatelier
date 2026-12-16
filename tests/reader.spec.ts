@@ -465,6 +465,24 @@ test('shares the single-page slide between desktop clicks and keys, and handles 
   await page.getByRole('button', { name: 'Einzelseite', exact: true }).click();
   await expect(stage(page).locator('[data-layer="neighbor"] [data-pdf-page="2"]')).toHaveAttribute('data-finished', 'true');
   const canvas = (await current(page).locator('canvas').boundingBox())!;
+  await page.evaluate(() => {
+    const stage = document.querySelector<HTMLElement>('.single-book')!;
+    const chapter = document.querySelector<HTMLButtonElement>('.chapters-nav button')!;
+    const observer = new MutationObserver(() => {
+      if (stage.dataset.singlePhase !== 'settling') return;
+      observer.disconnect();
+      // Re-select the active chapter while a turn is in flight: the
+      // explicit seek to the same page still has to discard that turn.
+      chapter.click();
+      stage.dataset.testSought = 'true';
+    });
+    observer.observe(stage, { attributes: true, attributeFilter: ['data-single-phase'] });
+  });
+  await page.mouse.click(canvas.x + canvas.width * .86, canvas.y + 32);
+  await expect(stage(page)).toHaveAttribute('data-test-sought', 'true');
+  await expect(stage(page)).not.toHaveAttribute('data-single-phase', /.+/);
+  await expect(count(page, 'Seite 1 von 8')).toBeVisible();
+
   await page.mouse.click(canvas.x + canvas.width * .86, canvas.y + 32);
   await expect(stage(page)).toHaveAttribute('data-single-phase', 'settling');
   await expect(stage(page)).toHaveAttribute('data-single-direction', 'next');

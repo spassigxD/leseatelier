@@ -1,10 +1,12 @@
-import type { Position } from './storage';
+import type { Book, Position } from './storage';
 
 type Direction = 'next' | 'prev';
 type Target = { key: string; position: Position };
 type Options = {
   enabled: boolean;
   scope: string;
+  book: Book;
+  position?: Position;
   requestedKey: string;
   visibleKey: string;
   stage: HTMLDivElement | null;
@@ -47,8 +49,9 @@ export class SinglePageMotion {
     const previous = this.options;
     this.options = options;
     if (!previous) return;
-    if (!options.enabled || previous.scope !== options.scope || previous.stage !== options.stage
-      || (previous.requestedKey !== options.requestedKey && this.turn?.committed !== options.requestedKey)) {
+    const seek = previous.position !== options.position || previous.requestedKey !== options.requestedKey;
+    if (!options.enabled || previous.book !== options.book || previous.scope !== options.scope || previous.stage !== options.stage
+      || (seek && this.turn?.committed !== options.requestedKey)) {
       this.reset();
       return;
     }
