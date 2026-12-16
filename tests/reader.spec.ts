@@ -10,6 +10,8 @@ const count = (page: Page, label: string) => page.getByRole('button', { name: `Z
 const preference = (page: Page, name: string) => page.getByRole('switch', { name: new RegExp(name) });
 const stage = (page: Page) => page.locator('.single-book');
 const neighbor = (page: Page) => stage(page).locator('[data-single-revealed]');
+const spreadBook = (page: Page) => page.locator('.spread-book');
+const movingFace = (page: Page) => spreadBook(page).locator('[data-spread-face="front"]');
 
 function touch(cdp: CDPSession, x: number, y: number) {
   const send = (type: 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel', dx?: number, dy = 0) =>
@@ -69,14 +71,11 @@ test('renders real PDF pages, turns them and opens the selected chapter', async 
   await next(page).click();
   if (single) {
     await expect(stage(page)).toHaveAttribute('data-single-phase', 'settling');
-    await expect(page.locator('.turn-sheet')).toHaveCount(0);
+    await expect(movingFace(page)).toHaveCount(0);
   } else {
-    await expect(page.locator('.book')).toHaveAttribute('data-turn', 'playing');
-    const outgoingWidth = await page.locator('[data-layer="outgoing"] [data-rendered="true"] canvas').last().evaluate((canvas: HTMLCanvasElement) => canvas.style.width || canvas.getBoundingClientRect().width);
-    const turnCanvas = page.locator('.turn-front canvas');
-    expect(await turnCanvas.evaluate((canvas: HTMLCanvasElement) => parseFloat(canvas.style.width))).toBeCloseTo(Number(outgoingWidth), 0);
-    expect(await turnCanvas.evaluate((canvas: HTMLCanvasElement) => canvas.width)).toBeGreaterThan(100);
-    await expect.poll(() => page.locator('.turn-sheet').evaluate((element) => getComputedStyle(element).transform)).toMatch(/^matrix3d/);
+    await expect(spreadBook(page)).toHaveAttribute('data-turn', 'playing');
+    await expect(movingFace(page).locator('[data-pdf-page="2"][data-rendered="true"]')).toBeVisible();
+    await expect.poll(() => movingFace(page).evaluate((element) => getComputedStyle(element).transform)).toMatch(/^matrix3d/);
   }
   await expect(current(page).locator('[data-rendered="true"]').first()).toBeVisible();
   await expect(count(page, single ? 'Seite 2 von 8' : 'Seite 3–4 von 8')).toBeVisible();
@@ -106,7 +105,7 @@ test('remembers dark mode and disabled animation, and honors reduced motion', as
   await watchForBlankSpread(page);
   await next(page).click();
   await expect(count(page, single ? 'Seite 2 von 8' : 'Seite 3–4 von 8')).toBeVisible();
-  await expect(page.locator('.turn-sheet')).toHaveCount(0);
+  await expect(movingFace(page)).toHaveCount(0);
   await expect(page.locator('[data-single-phase], [data-single-revealed]')).toHaveCount(0);
   await expect(page.locator('.book')).not.toHaveAttribute('data-test-flashed', 'true');
   await page.reload();
@@ -120,7 +119,7 @@ test('remembers dark mode and disabled animation, and honors reduced motion', as
   await page.getByRole('button', { name: 'Schließen', exact: true }).click();
   await page.keyboard.press('ArrowRight');
   await expect(count(page, single ? 'Seite 3 von 8' : 'Seite 5–6 von 8')).toBeVisible();
-  await expect(page.locator('.turn-sheet')).toHaveCount(0);
+  await expect(movingFace(page)).toHaveCount(0);
   await expect(page.locator('[data-single-phase], [data-single-revealed]')).toHaveCount(0);
 });
 
@@ -240,6 +239,118 @@ test('follows a held touch both ways, reveals the prefetched page, and cancels w
   await page.reload();
   await expect(current(page).locator('.textLayer')).toContainText('Wanderungen');
 });
+
+for (const dark of [false, true]) {
+  test(`follows landscape tablet touch and hands off unchanged ${dark ? 'dark' : 'light'} spread pixels`, async ({ page, context }, info) => {
+    test.skip(info.project.name !== 'tablet-chromium', 'Uses landscape tablet emulation with Chromium touch and pixel sampling.');
+    await page.setViewportSize({ width: 1180, height: 820 });
+    await openDemo(page);
+    if (dark) {
+      await page.getByRole('button', { name: 'Dunkelmodus', exact: true }).click();
+      await expect(page.locator('html')).toHaveAttribute('data-paper', 'dark');
+    }
+
+    const book = spreadBook(page);
+    const revealed = book.locator('[data-spread-revealed]');
+    const bounds = (await book.boundingBox())!;
+    const cdp = await context.newCDPSession(page);
+    const pointY = bounds.y + bounds.height * .45;
+    const forward = touch(cdp, bounds.x + bounds.width * .9, pointY);
+    const nextLeaf = book.locator('[data-layer="neighbor"][data-display-key="aufbruch:3:true"] [data-finished="true"]');
+    await expect(nextLeaf).toHaveCount(2);
+    await watchForBlankSpread(page);
+
+    await forward.start();
+    await forward.move(-55);
+    await expect(book).toHaveAttribute('data-turn', 'dragging');
+    await expect(book).toHaveAttribute('data-direction', 'next');
+    await expect.poll(async () => Math.round((await movingFace(page).boundingBox())!.width)).toBeCloseTo(bounds.width / 2 - 55, 0);
+    await expect(revealed.locator('[data-pdf-page="4"] canvas')).toBeVisible();
+    await expect(revealed.locator('.textLayer').first()).toBeEmpty();
+    await expect(count(page, 'Seite 1–2 von 8')).toBeVisible();
+    await forward.move(-172);
+    await expect.poll(async () => Math.round((await movingFace(page).boundingBox())!.width)).toBeCloseTo(bounds.width / 2 - 172, 0);
+
+    // Sample the browser's actual final animated frame, not just the raster.
+    // Pause just before commit and compare both sides with the promoted DOM.
+    await book.evaluate((node) => {
+      const observer = new MutationObserver(() => {
+        if ((node as HTMLElement).dataset.turn !== 'playing') return;
+        const animations = Array.from(node.querySelectorAll('[data-spread-face]')).flatMap((face) => face.getAnimations());
+        if (animations.length !== 2) return;
+        for (const animation of animations) {
+          animation.pause();
+          animation.currentTime = Number(animation.effect!.getTiming().duration) - 1;
+        }
+        node.setAttribute('data-test-end-frame', 'true');
+        observer.disconnect();
+      });
+      observer.observe(node, { attributes: true, attributeFilter: ['data-turn'] });
+    });
+    await forward.end();
+    await expect(book).toHaveAttribute('data-test-end-frame', 'true');
+    await expect(count(page, 'Seite 1–2 von 8')).toBeVisible();
+    const future = await revealed.locator('[data-pdf-page="3"] canvas').elementHandle();
+    const paper = async (position: number) => {
+      const image = await page.screenshot({ scale: 'css', clip: {
+        x: Math.round(bounds.x + bounds.width * position), y: Math.round(bounds.y + 42), width: 22, height: 8,
+      } });
+      return page.evaluate(async (data) => {
+        const bitmap = await createImageBitmap(new Blob([Uint8Array.from(data)], { type: 'image/png' }));
+        const pixels = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
+        pixels.drawImage(bitmap, 0, 0);
+        const rgba = pixels.getImageData(0, 0, bitmap.width, bitmap.height).data;
+        return rgba.reduce((sum, channel, index) => sum + (index % 4 === 3 ? 0 : channel), 0) / (rgba.length * .75);
+      }, [...image]);
+    };
+    const before = [await paper(.18), await paper(.64)];
+    await book.evaluate((node) => node.querySelectorAll('[data-spread-face]').forEach((face) =>
+      face.getAnimations().forEach((animation) => animation.finish())));
+    await expect(count(page, 'Seite 3–4 von 8')).toBeVisible();
+    expect(await current(page).locator('[data-pdf-page="3"] canvas').evaluate((node, source) => node === source, future)).toBe(true);
+    const after = [await paper(.18), await paper(.64)];
+    expect(after[0]).toBeCloseTo(before[0], 0);
+    expect(after[1]).toBeCloseTo(before[1], 0);
+    expect(dark ? after[0] < 80 : after[0] > 200).toBe(true);
+    await expect(book).not.toHaveAttribute('data-test-flashed', 'true');
+
+    const backward = touch(cdp, bounds.x + bounds.width * .1, pointY);
+    await backward.start();
+    await backward.move(72);
+    await expect(book).toHaveAttribute('data-direction', 'prev');
+    await expect.poll(async () => Math.round((await movingFace(page).boundingBox())!.width)).toBeCloseTo(bounds.width / 2 - 72, 0);
+    await expect(revealed.locator('[data-pdf-page="1"] canvas')).toBeVisible();
+    await backward.move(8);
+    await expect.poll(async () => Math.round((await movingFace(page).boundingBox())!.width)).toBeCloseTo(bounds.width / 2 - 8, 0);
+    await backward.end();
+    await expect(book).not.toHaveAttribute('data-turn', /.+/);
+    await expect(count(page, 'Seite 3–4 von 8')).toBeVisible();
+    await page.reload();
+    await expect(count(page, 'Seite 3–4 von 8')).toBeVisible();
+
+    await expect(book.locator('[data-layer="neighbor"][data-display-key="aufbruch:1:true"] [data-finished="true"]')).toHaveCount(2);
+    await backward.start();
+    await backward.move(160);
+    await expect(book).toHaveAttribute('data-turn', 'dragging');
+    await backward.cancel();
+    await expect(book).not.toHaveAttribute('data-turn', /.+/);
+    await expect(count(page, 'Seite 3–4 von 8')).toBeVisible();
+
+    const vertical = touch(cdp, bounds.x + bounds.width * .36, pointY);
+    await vertical.start();
+    await vertical.move(8, -150);
+    await vertical.end();
+    await expect(book).not.toHaveAttribute('data-turn', /.+/);
+    await expect(count(page, 'Seite 3–4 von 8')).toBeVisible();
+
+    await backward.start();
+    await backward.move(168);
+    await expect(book).toHaveAttribute('data-direction', 'prev');
+    await backward.end();
+    await expect(count(page, 'Seite 1–2 von 8')).toBeVisible();
+    await expect(current(page).locator('.textLayer').first()).toContainText('Wanderungen');
+  });
+}
 
 test('imports a PDF from the mobile toolbar and reopens it after reload', async ({ page }, info) => {
   test.skip(!info.project.name.startsWith('phone'), 'Covers the phone toolbar and file input.');

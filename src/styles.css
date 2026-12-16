@@ -177,9 +177,8 @@ button.current-chapter span { overflow: hidden; text-overflow: ellipsis; }
 .reader[data-zoomed='true'] .reader-viewport { touch-action: auto; }
 .reader-sizing { display: flex; width: max-content; min-width: 100%; min-height: 100%; padding: 17px 13px 21px; }
 .book {
-  --turn-ms: 540ms;
   width: var(--leaf-w); height: var(--leaf-h); position: relative; flex: none; margin: auto;
-  isolation: isolate; perspective: 2800px;
+  isolation: isolate;
 }
 .reader[data-double='true'] .book { width: calc(2 * var(--leaf-w)); }
 .book::before {
@@ -231,42 +230,17 @@ button.current-chapter span { overflow: hidden; text-overflow: ellipsis; }
 .paper-error { flex-direction: column; color: var(--error); }
 
 .spread-layer[data-layer='current'] { z-index: 1; }
-.spread-layer[data-layer='incoming'] { z-index: 1; }
-.spread-layer[data-layer='outgoing'] { z-index: 2; }
-.book[data-turn='loading'] [data-layer='incoming'] { visibility: hidden; }
-.book[data-turn='playing'] [data-layer='outgoing'] { pointer-events: none; }
-.book[data-turn='playing'][data-direction='next'] [data-layer='outgoing'] [data-side='right'],
-.book[data-turn='playing'][data-direction='prev'] [data-layer='outgoing'] [data-side='left'] { visibility: hidden; }
-.reader[data-double='true'] .book[data-turn='playing'][data-direction='next'] [data-layer='outgoing'] [data-side='left'],
-.reader[data-double='true'] .book[data-turn='playing'][data-direction='prev'] [data-layer='outgoing'] [data-side='right'] {
-  animation: reveal-page var(--turn-ms) step-end forwards;
+.spread-book .spread-layer:not([data-layer='current']) { visibility: hidden; pointer-events: none; }
+.spread-book .spread-layer[data-spread-revealed] { visibility: visible; }
+/* The turning front and reverse are the actual painted PDF leaves. Keep the
+   stationary current leaf above the incoming spread, and both faces above it. */
+.spread-book[data-spread-active] .spread-layer[data-layer='current'] { z-index: auto; }
+.spread-book[data-spread-active] [data-layer='current'] .page-slot { z-index: 1; }
+.spread-book[data-spread-active] .page-slot[data-spread-face] {
+  z-index: 3; backface-visibility: hidden; will-change: transform;
 }
-.turn-sheet {
-  position: absolute; z-index: 3; inset: 0 auto 0 0; width: var(--leaf-w); height: 100%;
-  --finish-angle: 180deg; --motion: turn-prev;
-  transform-style: preserve-3d; transform-origin: right center; will-change: transform;
-  pointer-events: none;
-}
-.turn-sheet[data-ready='true'] { animation: var(--motion) var(--turn-ms) cubic-bezier(.42,.10,.26,1) both; }
-.book[data-direction='next'] .turn-sheet {
-  --motion: turn-next;
-  transform-origin: left center;
-}
-.reader[data-double='true'] .book[data-direction='next'] .turn-sheet { left: var(--leaf-w); }
-.turn-face {
-  position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; border-radius: 3px;
-  background: var(--paper); backface-visibility: hidden;
-}
-.turn-back { transform: rotateY(180deg); }
-.turn-face::after {
-  content: ''; position: absolute; inset: 0; border-radius: inherit;
-  background: linear-gradient(90deg, #231d1733, transparent 53%, #fff9eb0c 83%, #28231d18);
-}
-:root[data-paper='dark'] .turn-face::after { background: linear-gradient(90deg, #0005, transparent 53%, #d2c4b00f 83%, #09090c2c); }
-.book[data-direction='prev'] .turn-face::after, .turn-back::after { transform: scaleX(-1); }
-@keyframes reveal-page { 0% { opacity: 1; } 84%, 100% { opacity: 0; } }
-@keyframes turn-next { from { transform: rotateY(0deg); } to { transform: rotateY(calc(-1 * var(--finish-angle))); } }
-@keyframes turn-prev { from { transform: rotateY(0deg); } to { transform: rotateY(var(--finish-angle)); } }
+.spread-book[data-spread-active] [data-side='right'][data-spread-face] { transform-origin: left center; }
+.spread-book[data-spread-active] [data-side='left'][data-spread-face] { transform-origin: right center; }
 
 /* The single-page desk never takes its size from an incoming page. Each leaf
    lays itself out as it will after the turn, including differently sized PDFs. */

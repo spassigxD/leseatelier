@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { AnnotationDialog } from './annotation-dialog';
 import { PdfShelf } from './pdf';
 import { PageCache } from './page-cache';
-import { SinglePageMotion } from './single-page-motion';
+import { PageMotion, type Direction } from './page-motion';
 import { changeAnnotations, noAnnotations, pageKey, readAnnotations, resolvePosition, type Book, type Chapter, type HighlightRect, type PageAnnotations, type Position } from './storage';
 import { joinWords, makeHighlight, pdfSelection, wordAtPoint, type HighlightDraft } from './text-highlight';
 
@@ -68,9 +68,9 @@ function PageView({ chapter, page, cache, width, height, interactive, darkPaper,
     }).catch(() => {
       if (active) setResult({ key, identity, error: 'Diese PDF-Seite konnte nicht angezeigt werden. Die Datei fehlt möglicherweise oder ist beschädigt.' });
     }).finally(() => {
-      // Single leaves own their painted canvas, so the cache can evict
-      // their backing rasters when necessary without interrupting a turn.
-      if (singleZoom !== undefined) release();
+      // The DOM leaf already owns the pixels; don't pin a second copy for
+      // every prepainted neighbor on a high-density tablet.
+      release();
     });
     return () => {
       active = false;
@@ -140,9 +140,8 @@ function displayAt(book: Book, position: Position | undefined, double: boolean) 
   return { ...info, first, last, key: `${info.chapter.id}:${first}:${double}` };
 }
 type Display = ReturnType<typeof displayAt>;
-type Turn = { target: string; darkPaper: boolean; direction: 'next' | 'prev'; status: 'loading' | 'playing' };
 
-function adjacent(book: Book, display: Display, double: boolean, direction: Turn['direction']): Position | undefined {
+function adjacent(book: Book, display: Display, double: boolean, direction: Direction): Position | undefined {
   if (direction === 'next') {
     if (display.last < display.chapter.pages) return { chapterId: display.chapter.id, page: display.last + 1 };
     const next = book.chapters[display.index + 1];
@@ -155,7 +154,7 @@ function adjacent(book: Book, display: Display, double: boolean, direction: Turn
 }
 
 function Spread({ display, role, exposed, double, cache, width, height, darkPaper, onSettled, onAspect, annotations, draft, roomy, singleZoom }: {
-  display: Display; role: 'current' | 'outgoing' | 'incoming' | 'neighbor'; exposed: boolean; double: boolean; cache: PageCache; width: number; height: number; darkPaper: boolean;
+  display: Display; role: 'current' | 'incoming' | 'neighbor'; exposed: boolean; double: boolean; cache: PageCache; width: number; height: number; darkPaper: boolean;
   onSettled: () => void; onAspect?: (key: string, aspect: number) => void;
   annotations: Record<string, PageAnnotations>; draft?: HighlightDraft; roomy?: boolean; singleZoom?: number;
 }) {
@@ -165,7 +164,7 @@ function Spread({ display, role, exposed, double, cache, width, height, darkPape
     return { page, annotations: annotations[key], draft: role === 'current' && draft && pageKey(draft.position) === key ? draft.highlight : undefined };
   };
   return (
-    <div className="spread-layer" data-layer={role} data-single-key={double ? undefined : display.key} aria-hidden={exposed ? undefined : true} inert={!exposed}>
+    <div className="spread-layer" data-layer={role} data-display-key={display.key} aria-hidden={exposed ? undefined : true} inert={!exposed}>
       <div className="page-slot" data-side="left"><PageView {...props} {...pageProps(display.first)} onAspect={onAspect} /></div>
       {double && (
         <div className="page-slot" data-side="right">
@@ -176,52 +175,6 @@ function Spread({ display, role, exposed, double, cache, width, height, darkPape
   );
 }
 
-function TurnSheet({ book, direction, onFinished }: {
-  book: React.RefObject<HTMLDivElement | null>; direction: Turn['direction']; onFinished: () => void;
-}) {
-  const front = useRef<HTMLCanvasElement>(null);
-  const back = useRef<HTMLCanvasElement>(null);
-  const [ready, setReady] = useState(false);
-  useLayoutEffect(() => {
-    const moving = direction === 'next' ? 'right' : 'left';
-    const other = moving === 'left' ? 'right' : 'left';
-    const paint = (output: HTMLCanvasElement | null, kind: string, side: string) => {
-      const source = book.current?.querySelector<HTMLCanvasElement>(`[data-layer="${kind}"] [data-side="${side}"] [data-rendered="true"] canvas`);
-      if (!output || !source) return;
-      const box = source.parentElement!;
-      // The moving sheet needs less texture resolution; the settled PDF stays sharp.
-      output.width = Math.min(source.width, Math.ceil(parseFloat(box.style.width) * 1.5));
-      output.height = Math.min(source.height, Math.ceil(parseFloat(box.style.height) * 1.5));
-      output.style.width = box.style.width;
-      output.style.height = box.style.height;
-      const context = output.getContext('2d');
-      if (!context) return;
-      context.drawImage(source, 0, 0, output.width, output.height);
-      const marks = box.querySelectorAll<SVGRectElement>('[data-highlight] rect');
-      if (marks.length) {
-        context.fillStyle = getComputedStyle(marks[0]).fill;
-        const x = output.width / HIGHLIGHT_VIEWBOX;
-        const y = output.height / HIGHLIGHT_VIEWBOX;
-        for (const mark of marks) {
-          context.fillRect(mark.x.baseVal.value * x, mark.y.baseVal.value * y, mark.width.baseVal.value * x, mark.height.baseVal.value * y);
-        }
-      }
-    };
-    paint(front.current, 'outgoing', moving);
-    paint(back.current, 'incoming', other);
-    setReady(true);
-  }, [book, direction]);
-  return (
-    <div className="turn-sheet" data-ready={ready} aria-hidden="true" onAnimationEnd={(event) => {
-      if (event.target === event.currentTarget) onFinished();
-    }}>
-      <div className="turn-face turn-front"><canvas ref={front} /></div>
-      <div className="turn-face turn-back"><canvas ref={back} /></div>
-    </div>
-  );
-}
-
-const TURN_MS = 540;
 const ZOOM_LEVELS = [1, 1.25, 1.55, 2, 2.5];
 
 export function Reader({ book, position, animate, canSpread, singlePage, dark, darkPaper, onPosition, onSinglePage }: {
@@ -231,11 +184,13 @@ export function Reader({ book, position, animate, canSpread, singlePage, dark, d
   const double = canSpread && !singlePage;
   const [shelf] = useState(() => new PdfShelf());
   const [cache] = useState(() => new PageCache(shelf));
-  const [singleMotion] = useState(() => new SinglePageMotion());
+  const [singleMotion] = useState(() => new PageMotion('single'));
+  const [spreadMotion] = useState(() => new PageMotion('spread'));
+  const motion = double ? spreadMotion : singleMotion;
   const [zoom, setZoom] = useState(0);
-  const [turn, setTurn] = useState<Turn>();
   const [renders, setRenders] = useState(0);
-  const [aspects, setAspects] = useState<Record<string, number>>({});
+  const [spreadAspect, setSpreadAspect] = useState<number>();
+  const [spreadWarm, setSpreadWarm] = useState(false);
   const [space, setSpace] = useState({ width: 650, height: 520 });
   const viewport = useRef<HTMLDivElement>(null);
   const spread = useRef<HTMLDivElement>(null);
@@ -259,37 +214,35 @@ export function Reader({ book, position, animate, canSpread, singlePage, dark, d
   const settled = displayAt(book, position, double);
   const from = displayAt(book, presented, double);
   const previous = from.key === settled.key ? undefined : from;
-  const pending = double && previous && animate && zoom === 0 && turn?.target === settled.key && turn.darkPaper === darkPaper ? turn : undefined;
-  const isPlaying = pending?.status === 'playing';
-  const status = previous ? (pending?.status ?? 'loading') : undefined;
-  const visible = previous && !isPlaying ? previous : settled;
-  const singleAnimated = !double && animate && zoom === 0;
-  const singleTargets = {
-    next: singleAnimated ? adjacent(book, settled, false, 'next') : undefined,
-    prev: singleAnimated ? adjacent(book, settled, false, 'prev') : undefined,
+  const status = previous ? 'loading' : undefined;
+  const visible = previous ?? settled;
+  const animated = animate && zoom === 0;
+  const targets = {
+    next: animated ? adjacent(book, visible, double, 'next') : undefined,
+    prev: animated ? adjacent(book, visible, double, 'prev') : undefined,
   };
-  const singleNeighbors = {
-    next: singleTargets.next && displayAt(book, singleTargets.next, false),
-    prev: singleTargets.prev && displayAt(book, singleTargets.prev, false),
+  const neighbors = {
+    next: targets.next && displayAt(book, targets.next, double),
+    prev: targets.prev && displayAt(book, targets.prev, double),
   };
   const total = book.chapters.reduce((sum, chapter) => sum + chapter.pages, 0);
   const globalFirst = visible.offset + visible.first;
   const globalLast = visible.offset + visible.last;
-  const dimensions = previous ?? settled;
-  const aspect = aspects[`${dimensions.chapter.id}:${dimensions.first}`] ?? 528 / 672;
+  // Keep the open book the same size between leaves; mixed-size PDFs fit
+  // inside it. The next spread doesn't resize when it becomes current.
+  const aspect = spreadAspect ?? 528 / 672;
   const fit = Math.max(80, fitWidth(space.width, space.height, double, canSpread, aspect));
   const width = Math.round(fit * ZOOM_LEVELS[zoom]);
   const height = Math.round(width / aspect);
   const onSettled = useCallback(() => setRenders((value) => value + 1), []);
-  const onAspect = useCallback((key: string, value: number) => {
-    setAspects((stored) => stored[key] === value ? stored : { ...stored, [key]: value });
+  const onAspect = useCallback((_key: string, value: number) => {
+    setSpreadAspect((stored) => stored ?? value);
   }, []);
   const targetId = settled.chapter.id;
   const targetPage = settled.page;
   const settledKey = settled.key;
   const presentTarget = useCallback(() => {
     setPresented({ chapterId: targetId, page: targetPage });
-    setTurn(undefined);
   }, [targetId, targetPage]);
 
   useLayoutEffect(() => {
@@ -355,118 +308,66 @@ export function Reader({ book, position, animate, canSpread, singlePage, dark, d
     shelf.retain(active);
   }, [book, settled.chapter.id, settled.index, previous?.chapter.id, cache, shelf]);
 
-  // Warm the next and previous spreads one page at a time between interactions.
-  // The actual reader shares their render tasks if the user gets there first.
-  useEffect(() => {
-    if (!double || status || zoom !== 0 || !animate) return;
-    const pages = Array.from(spread.current?.querySelectorAll('[data-layer="current"] .pdf-page') ?? []);
-    if (!pages.length || !pages.every((page) => page.getAttribute('data-finished') === 'true')) return;
-    const current = displayAt(book, { chapterId: targetId, page: targetPage }, double);
-    const neighbors = (['next', 'prev'] as const).flatMap((direction) => {
-      const target = adjacent(book, current, double, direction);
-      if (!target) return [];
-      const candidate = displayAt(book, target, double);
-      return Array.from({ length: candidate.last - candidate.first + 1 }, (_, idx) => ({
-        chapter: candidate.chapter, number: candidate.first + idx,
-      }));
-    });
-    let active = true;
-    let scheduled = 0;
-    let release: (() => void) | undefined;
-    const supportsIdle = typeof window.requestIdleCallback === 'function';
-    const schedule = () => {
-      if (!active || !neighbors.length) return;
-      scheduled = supportsIdle ? window.requestIdleCallback(warm, { timeout: 350 }) : window.setTimeout(warm, 24);
-    };
-    const warm = () => {
-      const { chapter, number } = neighbors.shift()!;
-      const request = cache.acquire(chapter, number, width, height, darkPaper);
-      release = request.release;
-      void request.ready.catch(() => undefined).finally(() => {
-        if (!active) return;
-        release?.();
-        release = undefined;
-        schedule();
-      });
-    };
-    schedule();
-    return () => {
-      active = false;
-      if (supportsIdle) window.cancelIdleCallback(scheduled);
-      else window.clearTimeout(scheduled);
-      release?.();
-    };
-  }, [animate, book, cache, darkPaper, double, height, renders, settledKey, status, targetId, targetPage, width, zoom]);
+  // Give the initial spread priority. After that, keep the adjoining
+  // spreads painted but inactive so touch can reveal real PDF leaves.
+  useLayoutEffect(() => {
+    if (!double || spreadWarm || !animated) return;
+    const pages = Array.from(spread.current?.querySelectorAll<HTMLElement>('[data-layer="current"] .pdf-page') ?? []);
+    if (pages.length && pages.every((page) => page.dataset.finished === 'true')) setSpreadWarm(true);
+  }, [animated, double, renders, spreadWarm, width, height]);
 
   useLayoutEffect(() => {
     if (!status) {
-      if (turn || presented.chapterId !== targetId || presented.page !== targetPage) presentTarget();
+      if (presented.chapterId !== targetId || presented.page !== targetPage) presentTarget();
       return;
     }
-    if (status !== 'loading') return;
-    if (turn && !pending) setTurn(undefined);
-    const container = spread.current;
-    const incoming = Array.from(container?.querySelectorAll('[data-layer="incoming"] .pdf-page') ?? []);
-    if (!incoming.length || !incoming.every((node) => node.getAttribute('data-finished') === 'true')) return;
-    const outgoing = Array.from(container?.querySelectorAll('[data-layer="outgoing"] .pdf-page') ?? []);
-    const canTurn = pending && outgoing.length > 0
-      && [...outgoing, ...incoming].every((node) => node.getAttribute('data-rendered') === 'true');
-    if (canTurn) setTurn({ ...pending, status: 'playing' });
-    else presentTarget();
-  }, [status, pending, renders, width, height, turn, presented, targetId, targetPage, presentTarget]);
-
-  useEffect(() => {
-    if (!isPlaying) return;
-    // Normally the compositor's animationend signal completes the turn.
-    const timer = window.setTimeout(presentTarget, TURN_MS + 250);
-    return () => window.clearTimeout(timer);
-  }, [isPlaying, presentTarget]);
-  const scrollKey = double ? settled.key : visible.key;
+    const incoming = Array.from(spread.current?.querySelectorAll<HTMLElement>('[data-layer="incoming"] .pdf-page') ?? []);
+    if (incoming.length && incoming.every((node) => node.dataset.finished === 'true')) presentTarget();
+  }, [status, renders, width, height, presented, targetId, targetPage, presentTarget]);
+  const scrollKey = visible.key;
   useLayoutEffect(() => {
     viewport.current?.scrollTo(0, 0);
   }, [scrollKey]);
 
   useLayoutEffect(() => {
-    singleMotion.sync({
-      enabled: singleAnimated && !marking && !notesOpen,
-      scope: `${book.id}:${space.width}:${space.height}:${canSpread}:${dark}:${darkPaper}`,
+    for (const engine of [singleMotion, spreadMotion]) engine.sync({
+      enabled: engine === motion && animated && !marking && !notesOpen,
+      scope: `${book.id}:${space.width}:${space.height}:${canSpread}:${dark}:${darkPaper}:${double ? `${width}:${height}` : ''}`,
       book, position,
       requestedKey: settled.key, visibleKey: visible.key, stage: spread.current,
       targets: {
-        next: singleTargets.next && singleNeighbors.next ? { position: singleTargets.next, key: singleNeighbors.next.key } : undefined,
-        prev: singleTargets.prev && singleNeighbors.prev ? { position: singleTargets.prev, key: singleNeighbors.prev.key } : undefined,
+        next: targets.next && neighbors.next ? { position: targets.next, key: neighbors.next.key } : undefined,
+        prev: targets.prev && neighbors.prev ? { position: targets.prev, key: neighbors.prev.key } : undefined,
       },
       canDrag: () => !document.querySelector('dialog[open]') && !pdfSelection(spread.current),
       commit: onPosition,
     });
   });
-  useLayoutEffect(() => () => singleMotion.reset(), [singleMotion]);
+  useLayoutEffect(() => () => { singleMotion.reset(); spreadMotion.reset(); }, [singleMotion, spreadMotion]);
 
   const jump = useCallback((number: number) => {
     const requested = Math.max(1, Math.min(number, total));
     let remaining = requested;
     for (const chapter of book.chapters) {
       if (remaining <= chapter.pages) {
-        singleMotion.reset();
-        setTurn(undefined);
+        motion.reset();
         onPosition({ chapterId: chapter.id, page: remaining });
         return;
       }
       remaining -= chapter.pages;
     }
-  }, [book, onPosition, singleMotion, total]);
+  }, [book, motion, onPosition, total]);
 
-  const step = useCallback((direction: Turn['direction']) => {
+  const step = useCallback((direction: Direction) => {
     if (status) return;
     const target = adjacent(book, settled, double, direction);
     if (!target) return;
-    if (singleAnimated && !marking && !notesOpen) {
-      singleMotion.step(direction);
+    if (animated && !marking && !notesOpen) {
+      motion.step(direction);
       return;
     }
-    if (double && animate && zoom === 0) setTurn({ target: displayAt(book, target, double).key, darkPaper, direction, status: 'loading' });
     onPosition(target);
-  }, [animate, book, darkPaper, double, marking, notesOpen, onPosition, settled, singleAnimated, singleMotion, status, zoom]);
+  }, [animated, book, double, marking, motion, notesOpen, onPosition, settled, status]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -490,12 +391,12 @@ export function Reader({ book, position, animate, canSpread, singlePage, dark, d
   const [editingPage, setEditingPage] = useState(false);
   const [requestedPage, setRequestedPage] = useState('');
   const label = `Seite ${globalFirst}${globalLast !== globalFirst ? `–${globalLast}` : ''} von ${total}`;
-  const role = previous ? 'incoming' : 'current';
-  const layerProps = { double, cache, width, height, darkPaper, onSettled, onAspect, annotations, draft };
-  const singleLayerProps = { ...layerProps, ...space, onAspect: undefined, roomy: canSpread, singleZoom: ZOOM_LEVELS[zoom] };
-  const singleLayers = [visible, ...(previous ? [settled] : []), singleNeighbors.next, singleNeighbors.prev]
+  const spreadLayerProps = { double, cache, width, height, darkPaper, onSettled, annotations, draft };
+  const layerProps = double ? spreadLayerProps : { ...spreadLayerProps, ...space, roomy: canSpread, singleZoom: ZOOM_LEVELS[zoom] };
+  const prefetched = !double || spreadWarm ? [neighbors.next, neighbors.prev] : [];
+  const layers = [visible, ...(previous ? [settled] : []), ...prefetched]
     .filter((layer, index, layers): layer is Display => Boolean(layer && layers.findIndex((other) => other?.key === layer.key) === index));
-  const changeZoom = (value: number) => { singleMotion.reset(); setTurn(undefined); setZoom(value); };
+  const changeZoom = (value: number) => { motion.reset(); setZoom(value); };
   const pages = visible.first === visible.last ? [visible.first] : [visible.first, visible.last];
   const annotationCount = pages.reduce((sum, page) => {
     const entry = annotations[pageKey({ chapterId: visible.chapter.id, page })];
@@ -541,18 +442,18 @@ export function Reader({ book, position, animate, canSpread, singlePage, dark, d
   return (
     <section className="reader" aria-label="PDF-Leseansicht" data-double={double} data-zoomed={zoom > 0} data-marking={marking}>
       <div className="reader-viewport" ref={viewport}
-        onPointerDown={(event) => singleMotion.down(event.nativeEvent)}
+        onPointerDown={(event) => motion.down(event.nativeEvent)}
         onPointerMove={(event) => {
-          if (singleMotion.move(event.nativeEvent) && !event.currentTarget.hasPointerCapture(event.pointerId)) {
+          if (motion.move(event.nativeEvent) && !event.currentTarget.hasPointerCapture(event.pointerId)) {
             event.currentTarget.setPointerCapture(event.pointerId);
           }
         }}
-        onPointerUp={(event) => singleMotion.up(event.nativeEvent)}
-        onPointerCancel={(event) => singleMotion.cancel(event.pointerId)}
+        onPointerUp={(event) => motion.up(event.nativeEvent)}
+        onPointerCancel={(event) => motion.cancel(event.pointerId)}
         onLostPointerCapture={(event) => {
-          if (event.target === event.currentTarget) singleMotion.cancel(event.pointerId);
+          if (event.target === event.currentTarget) motion.cancel(event.pointerId);
         }}
-        onContextMenu={() => singleMotion.reset()}
+        onContextMenu={() => motion.reset()}
         onTouchStart={(event) => {
           const point = event.touches[0];
           touch.current = event.touches.length === 1 ? { x: point.clientX, y: point.clientY, time: performance.now() } : null;
@@ -575,15 +476,15 @@ export function Reader({ book, position, animate, canSpread, singlePage, dark, d
             touchWord.current = first ? null : word;
             setDraft(next);
             setHint(first ? 'Tippe auf „Markierung speichern“.' : 'Tippe auf das letzte Wort oder speichere dieses Wort als Markierung.');
-          } else if (!singleAnimated && !marking && zoom === 0 && Math.abs(x) > 58 && Math.abs(x) > Math.abs(y) * 1.5) {
+          } else if (!animated && !marking && zoom === 0 && Math.abs(x) > 58 && Math.abs(x) > Math.abs(y) * 1.5) {
             step(x < 0 ? 'next' : 'prev');
           }
         }}
       >
         <div className="reader-sizing" data-single={!double}>
-          <div className={`book${double ? '' : ' single-book'}`} ref={spread} data-direction={pending?.direction} data-turn={status}
+          <div className={`book${double ? ' spread-book' : ' single-book'}`} ref={spread}
             data-can-prev={!status && globalFirst > 1} data-can-next={!status && globalLast < total}
-            style={{ '--leaf-w': `${width}px`, '--leaf-h': `${height}px`, '--turn-ms': `${TURN_MS}ms`, '--stage-h': `${space.height}px` } as CSSProperties}
+            style={{ '--leaf-w': `${width}px`, '--leaf-h': `${height}px`, '--stage-h': `${space.height}px` } as CSSProperties}
             onPointerDown={(event) => {
               mouse.current = event.pointerType === 'mouse' && event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
             }}
@@ -607,11 +508,8 @@ export function Reader({ book, position, animate, canSpread, singlePage, dark, d
               step(event.clientX >= bounds.left + bounds.width / 2 ? 'next' : 'prev');
             }}
           >
-            {double ? <>
-              <Spread key={settled.key} {...layerProps} display={settled} role={role} exposed={!previous || isPlaying} />
-              {previous && <Spread key={previous.key} {...layerProps} display={previous} role="outgoing" exposed={!isPlaying} />}
-              {isPlaying && <TurnSheet book={spread} direction={pending.direction} onFinished={presentTarget} />}
-            </> : singleLayers.map((layer) => <Spread key={layer.key} {...singleLayerProps} display={layer}
+            {layers.map((layer) => <Spread key={layer.key} {...layerProps} display={layer}
+              onAspect={double ? onAspect : undefined}
               role={layer.key === visible.key ? 'current' : layer.key === settled.key ? 'incoming' : 'neighbor'} exposed={layer.key === visible.key} />)}
           </div>
         </div>

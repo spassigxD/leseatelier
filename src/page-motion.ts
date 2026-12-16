@@ -1,6 +1,7 @@
 import type { Book, Position } from './storage';
 
-type Direction = 'next' | 'prev';
+export type Direction = 'next' | 'prev';
+type Mode = 'single' | 'spread';
 type Target = { key: string; position: Position };
 type Options = {
   enabled: boolean;
@@ -20,30 +21,37 @@ type Drag = {
 };
 type Turn = {
   stage: HTMLDivElement;
-  sheet: HTMLElement;
+  current: HTMLElement;
+  sheet?: HTMLElement;
+  faces?: { front: HTMLElement; back: HTMLElement };
   distance: number;
   scrollTop: number;
   x: number;
   revealed?: HTMLElement;
-  animation?: Animation;
+  direction?: Direction;
+  animations?: Animation[];
   waiting?: { direction: Direction; velocity: number };
   committed?: string;
 };
 
-const transform = (x: number) => `translate3d(${x}px, 0, 0)`;
 const directionOf = (x: number): Direction => x < 0 ? 'next' : 'prev';
 const signOf = (direction: Direction) => direction === 'next' ? -1 : 1;
 const limit = (x: number, min: number, max: number) => Math.min(max, Math.max(min, x));
 
 /** One turn owns the existing page nodes until it settles. Only the final
  * commit changes React's position; drag frames never render React or a PDF. */
-export class SinglePageMotion {
+export class PageMotion {
   private options?: Options;
   private drag?: Drag;
   private turn?: Turn;
   private queued?: Direction;
   private wantedX = 0;
   private frame = 0;
+
+  constructor(private readonly mode: Mode) {}
+
+  private get phaseKey() { return this.mode === 'single' ? 'singlePhase' : 'turn'; }
+  private get directionKey() { return this.mode === 'single' ? 'singleDirection' : 'direction'; }
 
   sync(options: Options) {
     const previous = this.options;
@@ -75,11 +83,10 @@ export class SinglePageMotion {
     const turn = this.turn;
     this.turn = undefined;
     if (!turn) return;
-    turn.animation?.cancel();
-    turn.sheet.style.removeProperty('transform');
+    turn.animations?.forEach((animation) => animation.cancel());
+    turn.sheet?.style.removeProperty('transform');
     this.reveal(turn, undefined);
-    delete turn.stage.dataset.singlePhase;
-    delete turn.stage.dataset.singleDirection;
+    delete turn.stage.dataset[this.phaseKey];
   }
 
   step(direction: Direction) {
@@ -102,13 +109,16 @@ export class SinglePageMotion {
     let offset = 0;
     if (this.turn) {
       // A returning sheet can be picked up again at its current position.
-      if (this.turn.stage.dataset.singlePhase !== 'returning' || !this.turn.animation) return;
-      offset = new DOMMatrixReadOnly(getComputedStyle(this.turn.sheet).transform).m41;
-      const animation = this.turn.animation;
-      this.turn.animation = undefined;
+      if (this.turn.stage.dataset[this.phaseKey] !== 'returning' || !this.turn.animations) return;
+      const { sheet, faces, direction, distance, animations } = this.turn;
+      const surface = sheet ?? faces?.front;
+      if (!surface) return;
+      const matrix = new DOMMatrixReadOnly(getComputedStyle(surface).transform);
+      offset = sheet ? matrix.m41 : distance * (1 - matrix.m11) / 2 * signOf(direction!);
+      this.turn.animations = undefined;
       this.apply(this.turn, offset);
-      animation.cancel();
-      this.turn.stage.dataset.singlePhase = 'dragging';
+      animations.forEach((animation) => animation.cancel());
+      this.turn.stage.dataset[this.phaseKey] = 'dragging';
       this.wantedX = offset;
     }
     const start = { x: event.clientX, time: event.timeStamp };
@@ -150,7 +160,7 @@ export class SinglePageMotion {
     const first = drag.samples[0];
     const velocity = (event.clientX - first.x) / Math.max(12, event.timeStamp - first.time);
     const projected = Math.abs(raw) + limit(velocity * Math.sign(raw) * 100, -90, 105);
-    const threshold = limit(turn.distance * .22, 56, 120);
+    const threshold = this.mode === 'spread' ? limit(turn.distance * .19, 52, 126) : limit(turn.distance * .22, 56, 120);
     const commit = Math.abs(raw) >= 24 && projected >= threshold && this.options?.targets[directionOf(raw)];
     this.finish(commit ? directionOf(raw) : undefined, velocity);
   }
@@ -173,10 +183,14 @@ export class SinglePageMotion {
   private start() {
     if (this.turn) return this.turn;
     const stage = this.options?.stage;
-    const sheet = stage?.querySelector<HTMLElement>('[data-layer="current"] .page-slot:has([data-finished="true"][data-rendered="true"])');
-    if (!stage || !sheet) return;
+    const current = stage?.querySelector<HTMLElement>('[data-layer="current"]');
+    if (!stage || !current || this.readiness(current) !== 'painted') return;
+    const leaf = current.querySelector<HTMLElement>('.page-slot');
+    if (!leaf) return;
     this.turn = {
-      stage, sheet, distance: Math.ceil((stage.clientWidth + sheet.offsetWidth) / 2) + 32,
+      stage, current,
+      sheet: this.mode === 'single' ? leaf : undefined,
+      distance: this.mode === 'spread' ? leaf.offsetWidth * 2 : Math.ceil((stage.clientWidth + leaf.offsetWidth) / 2) + 32,
       scrollTop: stage.closest('.reader-viewport')?.scrollTop ?? 0, x: 0,
     };
     return this.turn;
@@ -186,25 +200,68 @@ export class SinglePageMotion {
     const target = this.options?.targets[direction];
     if (!target) return;
     return Array.from(this.options?.stage?.children ?? []).find((node): node is HTMLElement =>
-      node instanceof HTMLElement && node.dataset.singleKey === target.key);
+      node instanceof HTMLElement && node.dataset.displayKey === target.key);
+  }
+
+  private readiness(layer?: HTMLElement) {
+    const pages = Array.from(layer?.querySelectorAll<HTMLElement>('.pdf-page') ?? []);
+    if (!pages.length || pages.some((page) => page.dataset.finished !== 'true')) return 'waiting';
+    return pages.every((page) => page.dataset.rendered === 'true') ? 'painted' : 'error';
   }
 
   private reveal(turn: Turn, layer: HTMLElement | undefined, direction?: Direction) {
+    const attribute = this.mode === 'single' ? 'data-single-revealed' : 'data-spread-revealed';
     if (turn.revealed !== layer) {
-      turn.revealed?.removeAttribute('data-single-revealed');
+      turn.revealed?.removeAttribute(attribute);
       turn.revealed?.style.removeProperty('top');
-      if (layer && turn.scrollTop) layer.style.top = `${turn.scrollTop}px`;
+      if (layer && this.mode === 'single' && turn.scrollTop) layer.style.top = `${turn.scrollTop}px`;
+      if (turn.faces) {
+        for (const face of Object.values(turn.faces)) {
+          face.removeAttribute('data-spread-face');
+          face.style.removeProperty('transform');
+        }
+        turn.faces = undefined;
+      }
     }
     turn.revealed = layer;
-    if (layer) {
-      layer.setAttribute('data-single-revealed', '');
-      turn.stage.dataset.singleDirection = direction;
+    turn.direction = layer ? direction : undefined;
+    if (layer && direction) {
+      layer.setAttribute(attribute, '');
+      turn.stage.dataset[this.directionKey] = direction;
+      if (this.mode === 'spread' && !turn.faces) {
+        const side = direction === 'next' ? 'right' : 'left';
+        const other = side === 'right' ? 'left' : 'right';
+        const front = turn.current.querySelector<HTMLElement>(`[data-side="${side}"]`)!;
+        const back = layer.querySelector<HTMLElement>(`[data-side="${other}"]`)!;
+        front.dataset.spreadFace = 'front';
+        back.dataset.spreadFace = 'back';
+        turn.faces = { front, back };
+        turn.stage.dataset.spreadActive = '';
+      }
+    } else {
+      delete turn.stage.dataset[this.directionKey];
+      delete turn.stage.dataset.spreadActive;
     }
+  }
+
+  private transforms(turn: Turn, x: number) {
+    if (turn.sheet) return [`translate3d(${x}px, 0, 0)`];
+    if (!turn.faces || !turn.direction) return [];
+    // Orthographic projection: outer edge = leafWidth * cos(angle). Invert
+    // that relationship so the edge, not the rotation speed, follows touch.
+    const angle = Math.acos(limit(1 - 2 * Math.abs(x) / turn.distance, -1, 1)) * 180 / Math.PI;
+    const sign = signOf(turn.direction);
+    return [`rotateY(${sign * angle}deg)`, `rotateY(${sign * (angle - 180)}deg)`];
+  }
+
+  private surfaces(turn: Turn) {
+    return turn.sheet ? [turn.sheet] : turn.faces ? [turn.faces.front, turn.faces.back] : [];
   }
 
   private apply(turn: Turn, x: number) {
     turn.x = x;
-    turn.sheet.style.transform = transform(x);
+    const transforms = this.transforms(turn, x);
+    this.surfaces(turn).forEach((node, index) => { node.style.transform = transforms[index]; });
   }
 
   private schedule() {
@@ -216,11 +273,11 @@ export class SinglePageMotion {
     if (!turn) return;
     const direction = directionOf(this.wantedX);
     const layer = this.layer(direction);
-    const ready = Boolean(layer?.querySelector('[data-finished="true"][data-rendered="true"]'));
+    const ready = this.readiness(layer) === 'painted';
     // Keep cold/corrupt neighbors covered, even if the pointer has already
     // travelled far enough to request the turn.
     this.reveal(turn, ready ? layer : undefined, direction);
-    turn.stage.dataset.singlePhase = ready ? 'dragging' : 'tracking';
+    turn.stage.dataset[this.phaseKey] = ready ? 'dragging' : 'tracking';
     this.apply(turn, ready ? limit(this.wantedX, -turn.distance, turn.distance) : 0);
     return turn;
   }
@@ -237,17 +294,18 @@ export class SinglePageMotion {
     turn.waiting = undefined;
     if (direction && target) {
       const layer = this.layer(direction);
-      const painted = layer?.querySelector<HTMLElement>('[data-finished="true"]');
-      if (!painted) {
+      const readiness = this.readiness(layer);
+      if (readiness === 'waiting') {
         turn.waiting = { direction, velocity };
-        turn.stage.dataset.singlePhase = 'waiting';
+        turn.stage.dataset[this.phaseKey] = 'waiting';
         return;
       }
-      if (painted.dataset.rendered !== 'true') {
+      if (readiness === 'error') {
         this.commit(turn, target);
         return;
       }
       this.reveal(turn, layer, direction);
+      this.apply(turn, turn.x);
     }
     const end = direction && target ? turn.distance * signOf(direction) : 0;
     const remaining = Math.abs(end - turn.x);
@@ -261,17 +319,21 @@ export class SinglePageMotion {
       }
     };
     if (remaining < .5) { complete(); return; }
-    turn.stage.dataset.singlePhase = target ? 'settling' : 'returning';
+    turn.stage.dataset[this.phaseKey] = target ? (this.mode === 'spread' ? 'playing' : 'settling') : 'returning';
     const releaseSpeed = Math.max(0, velocity * Math.sign(end - turn.x));
+    const max = this.mode === 'spread' ? 350 : 270;
     const duration = target
-      ? limit(125 + (remaining / turn.distance) * 145 - releaseSpeed * 34, 120, 270)
+      ? limit(125 + (remaining / turn.distance) * (max - 125) - releaseSpeed * 34, 120, max)
       : limit(125 + remaining * .3, 125, 225);
-    const animation = turn.sheet.animate([{ transform: transform(turn.x) }, { transform: transform(end) }], {
-      duration, easing: 'cubic-bezier(.18,.67,.27,1)', fill: 'forwards',
-    });
-    turn.animation = animation;
-    void animation.finished.then(() => {
-      if (this.turn === turn && turn.animation === animation) complete();
+    const startTransforms = this.transforms(turn, turn.x);
+    const endTransforms = this.transforms(turn, end);
+    const animations = this.surfaces(turn).map((surface, index) =>
+      surface.animate([{ transform: startTransforms[index] }, { transform: endTransforms[index] }], {
+        duration, easing: 'cubic-bezier(.18,.67,.27,1)', fill: 'forwards',
+      }));
+    turn.animations = animations;
+    void Promise.all(animations.map((animation) => animation.finished)).then(() => {
+      if (this.turn === turn && turn.animations === animations) complete();
     }).catch(() => undefined);
   }
 
