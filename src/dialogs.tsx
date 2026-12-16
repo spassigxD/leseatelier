@@ -211,7 +211,7 @@ export function SettingsDialog({ settings, reduced, onChange, onClose }: {
           <input type="checkbox" role="switch" checked={settings.dark} onChange={() => toggle('dark')} />
         </label>
         {settings.dark && (
-          <label><span><strong>Dunkles Papier</strong><small>PDFs in Graustufen mit heller Schrift. Ausschalten, um die Originalfarben zu sehen.</small></span>
+          <label><span><strong>Dunkles Papier</strong><small>Dunkler Hintergrund und hellere Schrift, soweit vom PDF trennbar. Bilder, Grafiken und Scans behalten ihre Farben.</small></span>
             <input type="checkbox" role="switch" checked={settings.darkPaper} onChange={() => toggle('darkPaper')} />
           </label>
         )}

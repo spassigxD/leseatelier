@@ -1,14 +1,19 @@
 import type { PDFPageProxy, PageViewport, RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { makeDarkPaper } from './dark-paper';
 import type { PdfShelf } from './pdf';
 import type { Chapter } from './storage';
 
-type Raster = { canvas: HTMLCanvasElement; negative?: HTMLCanvasElement; page: PDFPageProxy; viewport: PageViewport; aspect: number };
+type Raster = {
+  canvas: HTMLCanvasElement; darkCanvas?: HTMLCanvasElement; dark?: Promise<HTMLCanvasElement>;
+  page: PDFPageProxy; viewport: PageViewport; aspect: number; transform: number[];
+};
 type Entry = {
   chapterId: string;
   ready: Promise<Raster>;
   users: number;
   raster?: Raster;
   task?: RenderTask;
+  darkTask?: RenderTask;
   cancelled?: boolean;
   orphanTimer?: number;
 };
@@ -27,34 +32,8 @@ function singleScale(width: number, height: number, base: PageViewport, { roomy,
   return fitWidth * zoom / base.width;
 }
 
-function darken(source: HTMLCanvasElement) {
-  const canvas = window.document.createElement('canvas');
-  canvas.width = source.width;
-  canvas.height = source.height;
-  const context = canvas.getContext('2d')!;
-  if ('filter' in context) {
-    context.filter = 'grayscale(1) invert(1) contrast(.86) sepia(.17)';
-    context.drawImage(source, 0, 0);
-    return canvas;
-  }
-  // Older WebKit versions cannot apply Canvas 2D filters.
-  const fallback: CanvasRenderingContext2D = context;
-  fallback.drawImage(source, 0, 0);
-  const image = fallback.getImageData(0, 0, canvas.width, canvas.height);
-  const values = image.data;
-  for (let i = 0; i < values.length; i += 4) {
-    const luminance = (54 * values[i] + 183 * values[i + 1] + 19 * values[i + 2]) / 256;
-    const tone = 1 - luminance / 255;
-    values[i] = 28 + 211 * tone;
-    values[i + 1] = 27 + 206 * tone;
-    values[i + 2] = 25 + 199 * tone;
-  }
-  fallback.putImageData(image, 0, 0);
-  return canvas;
-}
-
 function rasterPixels(raster?: Raster) {
-  return raster ? raster.canvas.width * raster.canvas.height * (raster.negative ? 2 : 1) : 0;
+  return raster ? raster.canvas.width * raster.canvas.height * (raster.darkCanvas ? 2 : 1) : 0;
 }
 
 /** Reuse the same raster for prefetch, navigation and revisiting recent pages. */
@@ -85,8 +64,9 @@ export class PageCache {
           const canvas = window.document.createElement('canvas');
           canvas.width = Math.max(1, Math.floor(viewport.width * pixels));
           canvas.height = Math.max(1, Math.floor(viewport.height * pixels));
+          const transform = [pixels, 0, 0, pixels, 0, 0];
           try {
-            created.task = page.render({ canvas, viewport, transform: [pixels, 0, 0, pixels, 0, 0] });
+            created.task = page.render({ canvas, viewport, transform });
             await created.task.promise;
             if (created.cancelled) throw new Error('Render abgebrochen.');
           } catch (error) {
@@ -95,7 +75,7 @@ export class PageCache {
           } finally {
             created.task = undefined;
           }
-          const raster = { canvas, page, viewport, aspect: Math.max(.43, Math.min(2.15, base.width / base.height)) };
+          const raster = { canvas, page, viewport, transform, aspect: Math.max(.43, Math.min(2.15, base.width / base.height)) };
           created.raster = raster;
           this.trim();
           return raster;
@@ -112,14 +92,20 @@ export class PageCache {
     window.clearTimeout(entry.orphanTimer);
     const acquired = entry;
     return {
-      ready: acquired.ready.then((raster) => {
+      ready: acquired.ready.then(async (raster) => {
         if (acquired.cancelled) throw new Error('Render abgebrochen.');
         if (!darkPaper) return raster;
-        if (!raster.negative) {
-          raster.negative = darken(raster.canvas);
-          this.trim();
-        }
-        return { ...raster, canvas: raster.negative };
+        raster.dark ??= makeDarkPaper(raster.page, raster.canvas, raster.viewport, raster.transform,
+          (task) => { acquired.darkTask = task; }, () => Boolean(acquired.cancelled))
+          .catch(() => raster.canvas)
+          .then((canvas) => {
+            if (canvas !== raster.canvas) raster.darkCanvas = canvas;
+            this.trim();
+            return canvas;
+          });
+        const canvas = await raster.dark;
+        if (acquired.cancelled) throw new Error('Render abgebrochen.');
+        return { ...raster, canvas };
       }),
       release: () => {
         acquired.users--;
@@ -140,9 +126,10 @@ export class PageCache {
     window.clearTimeout(entry.orphanTimer);
     entry.cancelled = true;
     entry.task?.cancel();
+    entry.darkTask?.cancel();
     if (entry.raster) {
       entry.raster.canvas.width = entry.raster.canvas.height = 0;
-      if (entry.raster.negative) entry.raster.negative.width = entry.raster.negative.height = 0;
+      if (entry.raster.darkCanvas) entry.raster.darkCanvas.width = entry.raster.darkCanvas.height = 0;
     }
   }
 

@@ -94,58 +94,68 @@ function cadence(turns, keep) {
   };
 }
 
-async function measureSpread() {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+async function measureSpread(input) {
+  const touch = input === 'touch';
+  const page = await browser.newPage(touch
+    ? { ...devices['Pixel Tablet'], viewport: { width: 1180, height: 820 } }
+    : { viewport: { width: 1440, height: 900 } });
+  const cdp = touch ? await page.context().newCDPSession(page) : undefined;
   await page.goto(url);
-  await page.waitForFunction(() => document.querySelectorAll('[data-layer="current"] [data-finished="true"]').length === 2);
 
   for (const theme of ['light', 'dark']) {
     if (theme === 'dark') await page.getByRole('button', { name: 'Dunkelmodus', exact: true }).click();
-    const measurements = [];
-    for (const direction of ['next', 'next', 'next', 'prev', 'prev', 'prev']) {
-      // Give the real reader a reading pause in which it can warm its neighbors.
-      await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 375)));
-      await page.evaluate(() => {
-        const book = document.querySelector('.book');
-        const measure = { timestamps: [], started: 0, ended: 0, clicked: 0 };
+    const turns = [];
+    for (const [index, target] of ['aufbruch:3:true', 'tal:1:true', 'tal:3:true', 'tal:1:true', 'aufbruch:3:true', 'aufbruch:1:true'].entries()) {
+      const direction = index < 3 ? 'next' : 'prev';
+      await page.waitForFunction((key) => document.querySelectorAll(`[data-layer="neighbor"][data-display-key="${key}"] [data-finished="true"]`).length === 2, target);
+      await page.evaluate(({ target, touch }) => {
+        const stage = document.querySelector('.spread-book');
+        const measure = { frames: [], inputAt: 0, releaseAt: 0, movedAt: 0, settledAt: 0 };
         window.turnMeasurement = measure;
-        book.addEventListener('click', () => { measure.clicked = performance.now(); }, { capture: true, once: true });
-        const captureFrame = (now) => {
-          if (measure.ended) return;
-          measure.timestamps.push(now);
-          requestAnimationFrame(captureFrame);
+        window.addEventListener(touch ? 'pointermove' : 'click', (event) => {
+          measure.inputAt = event.timeStamp;
+          if (!touch) measure.releaseAt = event.timeStamp;
+        }, { capture: true, once: true });
+        if (touch) window.addEventListener('pointerup', (event) => { measure.releaseAt = event.timeStamp; }, { once: true, capture: true });
+        const frame = (timestamp) => {
+          if (measure.inputAt) {
+            const face = stage.querySelector('[data-spread-face="front"]');
+            if (!measure.movedAt && face && Math.abs(new DOMMatrixReadOnly(getComputedStyle(face).transform).m11 - 1) > .003) {
+              measure.movedAt = performance.now();
+            }
+            if (measure.movedAt) measure.frames.push(timestamp);
+            if (measure.movedAt && stage.querySelector(`[data-layer="current"][data-display-key="${target}"]`) && !stage.dataset.turn) {
+              measure.settledAt = performance.now();
+              return;
+            }
+          }
+          requestAnimationFrame(frame);
         };
-        const start = (event) => {
-          if (!event.target.classList.contains('turn-sheet')) return;
-          book.removeEventListener('animationstart', start);
-          measure.started = performance.now();
-          requestAnimationFrame(captureFrame);
-        };
-        const end = (event) => {
-          if (!event.target.classList.contains('turn-sheet')) return;
-          book.removeEventListener('animationend', end);
-          measure.ended = performance.now();
-        };
-        book.addEventListener('animationstart', start);
-        book.addEventListener('animationend', end);
-      });
-      await page.locator(`[data-layer="current"] [data-side="${direction === 'next' ? 'right' : 'left'}"]`).click();
-      await page.waitForFunction(() => window.turnMeasurement.ended > 0);
-      measurements.push(await page.evaluate(() => window.turnMeasurement));
+        requestAnimationFrame(frame);
+      }, { target, touch });
+      const box = await page.locator(`[data-layer="current"] [data-side="${direction === 'next' ? 'right' : 'left'}"]`).boundingBox();
+      const sign = direction === 'next' ? -1 : 1;
+      const x = Math.round(box.x + box.width * (sign === -1 ? .85 : .15));
+      const y = Math.round(box.y + box.height * .45);
+      if (cdp) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+        for (const distance of [25, 50, 75, 100, 125, 150]) {
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + sign * distance, y }] });
+        }
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } else await page.mouse.click(x, Math.round(box.y + 32));
+      await page.waitForFunction(() => window.turnMeasurement.settledAt > 0);
+      turns.push(await page.evaluate(() => window.turnMeasurement));
     }
 
-    const intervals = measurements.flatMap(({ timestamps }) => timestamps.slice(1).map((value, i) => value - timestamps[i])).sort((a, b) => a - b);
-    const delays = measurements.map(({ started, clicked }) => started - clicked).sort((a, b) => a - b);
     console.log(JSON.stringify({
-      theme,
-      turns: measurements.length,
-      frameIntervals: intervals.length,
-      averageFps: (1000 * intervals.length / intervals.reduce((sum, duration) => sum + duration, 0)).toFixed(1),
-      frameP95Ms: percentile(intervals, .95),
-      longestFrameMs: percentile(intervals, 1),
-      intervalsAbove25Ms: intervals.filter((value) => value > 25).length,
-      clickToAnimationMedianMs: percentile(delays, .5),
-      clickToAnimationMaxMs: percentile(delays, 1),
+      mode: touch ? 'landscape Pixel Tablet touch emulation (CDP)' : 'desktop spread (click)',
+      browser: browser.version(), theme, turns: turns.length,
+      inputToMotionMedianMs: percentile(turns.map((t) => t.movedAt - t.inputAt), .5),
+      releaseToSettledMedianMs: percentile(turns.map((t) => t.settledAt - t.releaseAt), .5),
+      cadenceSource: 'main-thread requestAnimationFrame, not compositor presentation',
+      ...(touch && { drag: cadence(turns, (turn, timestamp) => timestamp < turn.releaseAt) }),
+      settle: cadence(turns, (turn, timestamp) => timestamp >= turn.releaseAt),
     }));
   }
   await page.close();
@@ -154,7 +164,9 @@ async function measureSpread() {
 try {
   if (process.argv.includes('--single')) {
     for (const input of ['touch', 'click', 'keys']) await measureSingle(input);
-  } else await measureSpread();
+  } else {
+    for (const input of ['touch', 'click']) await measureSpread(input);
+  }
 } finally {
   await browser.close();
 }
