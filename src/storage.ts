@@ -3,10 +3,10 @@ import { openDB, type DBSchema } from 'idb';
 export type Chapter = { id: string; title: string; filename: string; pages: number; url?: string };
 export type Book = { id: string; title: string; chapters: Chapter[]; created: number };
 export type Position = { chapterId: string; page: number };
-export type Settings = { dark: boolean; animation: boolean; singlePage: boolean };
+export type Settings = { dark: boolean; darkPaper: boolean; animation: boolean; singlePage: boolean };
 export type DraftChapter = Chapter & { file?: File };
 
-export const defaults: Settings = { dark: false, animation: true, singlePage: false };
+export const defaults: Settings = { dark: false, darkPaper: true, animation: true, singlePage: false };
 export const demo: Book = {
   id: 'beispiel',
   title: 'Wanderungen im Morgenlicht',

@@ -55,7 +55,10 @@ test('renders real PDF pages, turns them and opens the selected chapter', async 
 
   await next(page).click();
   await expect(page.locator('.book')).toHaveAttribute('data-turn', 'playing');
-  await expect(page.locator('.turn-front canvas')).toHaveJSProperty('width', await page.locator('[data-layer="outgoing"] [data-rendered="true"] canvas').last().evaluate((canvas: HTMLCanvasElement) => canvas.width));
+  const outgoingWidth = await page.locator('[data-layer="outgoing"] [data-rendered="true"] canvas').last().evaluate((canvas: HTMLCanvasElement) => canvas.style.width || canvas.getBoundingClientRect().width);
+  const turnCanvas = page.locator('.turn-front canvas');
+  expect(await turnCanvas.evaluate((canvas: HTMLCanvasElement) => parseFloat(canvas.style.width))).toBeCloseTo(Number(outgoingWidth), 0);
+  expect(await turnCanvas.evaluate((canvas: HTMLCanvasElement) => canvas.width)).toBeGreaterThan(100);
   await expect.poll(() => page.locator('.turn-sheet').evaluate((element) => getComputedStyle(element).transform)).toMatch(/^matrix3d/);
   await expect(current(page).locator('[data-rendered="true"]').first()).toBeVisible();
   await expect(count(page, single ? 'Seite 2 von 8' : 'Seite 3–4 von 8')).toBeVisible();
@@ -255,4 +258,57 @@ test('keeps the reading position on a tablet when rotating the display', async (
   await page.setViewportSize({ width: 820, height: 1180 });
   await expect(count(page, 'Seite 2 von 8')).toBeVisible();
   await expect(current(page).locator('.textLayer')).toContainText('Der Aufbruch');
+});
+
+test('turns the book from either side on desktop and ignores drags or modified clicks', async ({ page }, info) => {
+  test.skip(!info.project.name.startsWith('desktop'), 'Desktop mouse navigation.');
+  await openDemo(page);
+  const left = () => current(page).locator('[data-side="left"]');
+  const right = () => current(page).locator('[data-side="right"]');
+  await left().click();
+  await expect(count(page, 'Seite 1–2 von 8')).toBeVisible();
+  await right().click({ modifiers: ['Shift'] });
+  await expect(count(page, 'Seite 1–2 von 8')).toBeVisible();
+  const box = (await right().boundingBox())!;
+  await page.mouse.move(box.x + 30, box.y + 35);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 120, box.y + 35, { steps: 4 });
+  await page.mouse.up();
+  await expect(count(page, 'Seite 1–2 von 8')).toBeVisible();
+  await right().click();
+  await expect(current(page).locator('.textLayer').first()).toContainText('Am Waldrand');
+  await left().click();
+  await expect(current(page).locator('.textLayer').first()).toContainText('Wanderungen');
+
+  await settings(page);
+  await preference(page, 'Einzelseiten').check();
+  await page.getByRole('button', { name: 'Fertig', exact: true }).click();
+  const leaf = (await left().boundingBox())!;
+  await left().click({ position: { x: leaf.width * .8, y: leaf.height * .5 } });
+  await expect(current(page).locator('.textLayer')).toContainText('Der Aufbruch');
+  await left().click({ position: { x: leaf.width * .2, y: leaf.height * .5 } });
+  await expect(current(page).locator('.textLayer')).toContainText('Wanderungen');
+});
+
+test('keeps the dark interface while showing original PDF colors', async ({ page }) => {
+  await openDemo(page);
+  const pdf = current(page).locator('canvas').first();
+  const paperColor = () => pdf.evaluate((canvas: HTMLCanvasElement) => {
+    const [r, g, b] = canvas.getContext('2d')!.getImageData(8, 8, 1, 1).data;
+    return (r + g + b) / 3;
+  });
+  const original = await paperColor();
+  expect(original).toBeGreaterThan(200);
+  await page.getByRole('button', { name: 'Dunkelmodus', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-paper', 'dark');
+  await expect.poll(paperColor).toBeLessThan(80);
+  await settings(page);
+  await preference(page, 'Dunkles Papier').uncheck();
+  await page.getByRole('button', { name: 'Fertig', exact: true }).click();
+  await expect.poll(paperColor).toBe(original);
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('html')).toHaveAttribute('data-paper', 'original');
+  await expect(current(page).locator('[data-rendered="true"]').first()).toBeVisible();
+  await expect.poll(paperColor).toBe(original);
 });

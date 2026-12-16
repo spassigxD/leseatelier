@@ -57,8 +57,9 @@ function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = settings.dark ? 'dark' : 'light';
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', settings.dark ? '#242523' : '#f6f5f1');
-  }, [settings.dark]);
+    document.documentElement.dataset.paper = settings.dark && settings.darkPaper ? 'dark' : 'original';
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', settings.dark ? '#212429' : '#f6f5f1');
+  }, [settings.dark, settings.darkPaper]);
 
   const closeLibrary = useCallback(() => {
     setLibraryOpen(false);
@@ -206,7 +207,8 @@ function App() {
           </div>
         </header>
         {warning && <div className="app-warning" role="status">{warning}<button className="icon-button" aria-label="Meldung schließen" onClick={() => setWarning('')}><X size={16} /></button></div>}
-        {loaded ? <Reader key={book.id} book={book} position={position} animate={settings.animation && !reduced} double={!settings.singlePage && spreadSpace} onPosition={updatePosition} /> : <p className="splash" role="status">Die Bibliothek wird geöffnet …</p>}
+        {loaded ? <Reader key={book.id} book={book} position={position} animate={settings.animation && !reduced} double={!settings.singlePage && spreadSpace}
+          darkPaper={settings.dark && settings.darkPaper} onPosition={updatePosition} /> : <p className="splash" role="status">Die Bibliothek wird geöffnet …</p>}
       </main>
       {dragging && <div className="global-drop"><Upload size={30} /> PDFs hier ablegen</div>}
       {modal?.type === 'edit' && <BookEditor book={modal.book} incoming={modal.files} onClose={() => setModal(undefined)}

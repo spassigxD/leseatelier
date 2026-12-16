@@ -207,9 +207,14 @@ export function SettingsDialog({ settings, reduced, onChange, onClose }: {
   return (
     <Dialog title="Leseeinstellungen" onClose={onClose}>
       <div className="setting-list">
-        <label><span><strong>Dunkelmodus</strong><small>Dunkle Oberfläche und abgedunkelte PDF-Seiten.</small></span>
+        <label><span><strong>Dunkelmodus</strong><small>Dunkle Oberfläche für abends.</small></span>
           <input type="checkbox" role="switch" checked={settings.dark} onChange={() => toggle('dark')} />
         </label>
+        {settings.dark && (
+          <label><span><strong>Dunkles Papier</strong><small>PDFs in Graustufen mit heller Schrift. Ausschalten, um die Originalfarben zu sehen.</small></span>
+            <input type="checkbox" role="switch" checked={settings.darkPaper} onChange={() => toggle('darkPaper')} />
+          </label>
+        )}
         <label><span><strong>Umblätteranimation</strong><small>{reduced ? 'Dein System wünscht weniger Bewegung. Das hat Vorrang.' : 'Seitenwechsel mit sichtbarer Papierbewegung.'}</small></span>
           <input type="checkbox" role="switch" checked={settings.animation} onChange={() => toggle('animation')} />
         </label>
