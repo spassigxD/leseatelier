@@ -1,9 +1,11 @@
-import { ChevronLeft, ChevronRight, CircleAlert, LoaderCircle, Minus, Plus } from 'lucide-react';
+import { BookOpen, ChevronLeft, ChevronRight, CircleAlert, Highlighter, LoaderCircle, Minus, Plus, Square, StickyNote } from 'lucide-react';
 import { TextLayer, type PDFPageProxy, type PageViewport } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { AnnotationDialog } from './annotation-dialog';
 import { PdfShelf } from './pdf';
 import { PageCache } from './page-cache';
-import { resolvePosition, type Book, type Chapter, type Position } from './storage';
+import { changeAnnotations, noAnnotations, pageKey, readAnnotations, resolvePosition, type Book, type Chapter, type PageAnnotations, type Position } from './storage';
+import { joinWords, makeHighlight, pdfSelection, wordAtPoint, type HighlightDraft } from './text-highlight';
 
 export function useMedia(query: string) {
   const [matches, setMatches] = useState(() => matchMedia(query).matches);
@@ -17,12 +19,15 @@ export function useMedia(query: string) {
   return matches;
 }
 
-function PageView({ chapter, page, cache, width, height, interactive, darkPaper, onSettled, onAspect }: {
+function PageView({ chapter, page, cache, width, height, interactive, darkPaper, onSettled, onAspect, annotations, draft }: {
   chapter: Chapter; page: number; cache: PageCache; width: number; height: number; interactive: boolean; darkPaper: boolean;
   onSettled: () => void; onAspect?: (key: string, aspect: number) => void;
+  annotations?: PageAnnotations; draft?: HighlightDraft['highlight'];
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const text = useRef<HTMLDivElement>(null);
+  const textViewer = useRef<{ layer: TextLayer; ready: boolean } | null>(null);
+  const latestViewport = useRef<PageViewport | undefined>(undefined);
   const [size, setSize] = useState({ width, height, scale: 1 });
   const [result, setResult] = useState<{ key: string; identity: string; error?: string; text?: { page: PDFPageProxy; viewport: PageViewport } }>();
   const identity = `${chapter.id}:${page}`;
@@ -54,24 +59,48 @@ function PageView({ chapter, page, cache, width, height, interactive, darkPaper,
     };
   }, [chapter, page, cache, width, height, key, identity, darkPaper, onAspect]);
 
-  const textSource = published?.text;
+  const pdfPage = published?.text?.page;
+  const textViewport = published?.text?.viewport;
+  useLayoutEffect(() => {
+    latestViewport.current = textViewport;
+    if (textViewport && textViewer.current?.ready) textViewer.current.layer.update({ viewport: textViewport });
+  }, [textViewport]);
   useEffect(() => {
     const layer = text.current;
-    if (!interactive || !layer || !textSource) return;
+    const viewport = latestViewport.current;
+    if (!interactive || !layer || !pdfPage || !viewport) return;
     layer.replaceChildren();
-    const textLayer = new TextLayer({ textContentSource: textSource.page.streamTextContent(), container: layer, viewport: textSource.viewport });
-    void textLayer.render().catch(() => undefined);
-    return () => textLayer.cancel();
-  }, [interactive, textSource]);
+    layer.dataset.text = 'loading';
+    const viewer = { layer: new TextLayer({ textContentSource: pdfPage.streamTextContent(), container: layer, viewport }), ready: false };
+    textViewer.current = viewer;
+    void viewer.layer.render().then(() => {
+      if (textViewer.current !== viewer) return;
+      viewer.ready = true;
+      if (latestViewport.current !== viewport && latestViewport.current) viewer.layer.update({ viewport: latestViewport.current });
+      layer.dataset.text = viewer.layer.textContentItemsStr.some((item) => item.trim()) ? 'available' : 'empty';
+    }).catch(() => { if (textViewer.current === viewer) layer.dataset.text = 'unavailable'; });
+    return () => {
+      textViewer.current = null;
+      delete layer.dataset.text;
+      viewer.layer.cancel();
+    };
+  }, [interactive, pdfPage]);
 
   useLayoutEffect(() => { if (current) onSettled(); }, [current, onSettled]);
 
   return (
-    <div className="paper pdf-page" data-finished={Boolean(current)} data-rendered={Boolean(published && !published.error)} role="group" aria-label={`${chapter.title}, PDF-Seite ${page}`}>
+    <div className="paper pdf-page" data-chapter-id={chapter.id} data-pdf-page={page} data-finished={Boolean(current)}
+      data-rendered={Boolean(published && !published.error)} role="group" aria-label={`${chapter.title}, PDF-Seite ${page}`}>
       <div className="document-frame" style={{ width: size.width, height: size.height, '--total-scale-factor': size.scale } as CSSProperties}
         data-visible={Boolean(published && !published.error)}
       >
         <canvas ref={canvas} aria-hidden="true" />
+        {(annotations?.highlights.length || draft) ? <svg className="pdf-highlights" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
+          {annotations?.highlights.map(({ id, rects }) => <g key={id} data-highlight={id}>
+            {rects.map((rect, index) => <rect key={index} {...rect} />)}
+          </g>)}
+          {draft && <g data-highlight-draft>{draft.rects.map((rect, index) => <rect key={index} {...rect} />)}</g>}
+        </svg> : null}
         <div className="textLayer" ref={text} />
       </div>
       {!published && <div className="paper-status" role="status"><LoaderCircle className="spin" size={18} /> PDF wird geladen …</div>}
@@ -87,7 +116,7 @@ function displayAt(book: Book, position: Position | undefined, double: boolean) 
   return { ...info, first, last, key: `${info.chapter.id}:${first}:${double}` };
 }
 type Display = ReturnType<typeof displayAt>;
-type Turn = { target: string; darkPaper: boolean; direction: 'next' | 'prev'; status: 'loading' | 'playing' };
+type Turn = { target: string; double: boolean; darkPaper: boolean; direction: 'next' | 'prev'; status: 'loading' | 'playing' };
 
 function adjacent(book: Book, display: Display, double: boolean, direction: Turn['direction']): Position | undefined {
   if (direction === 'next') {
@@ -101,17 +130,22 @@ function adjacent(book: Book, display: Display, double: boolean, direction: Turn
   return { chapterId: chapter.id, page: double && page % 2 === 0 ? page - 1 : page };
 }
 
-function Spread({ display, role, exposed, double, cache, width, height, darkPaper, onSettled, onAspect }: {
+function Spread({ display, role, exposed, double, cache, width, height, darkPaper, onSettled, onAspect, annotations, draft }: {
   display: Display; role: 'current' | 'outgoing' | 'incoming'; exposed: boolean; double: boolean; cache: PageCache; width: number; height: number; darkPaper: boolean;
   onSettled: () => void; onAspect: (key: string, aspect: number) => void;
+  annotations: Record<string, PageAnnotations>; draft?: HighlightDraft;
 }) {
   const props = { cache, width, height, darkPaper, onSettled, chapter: display.chapter, interactive: role === 'current' };
+  const pageProps = (page: number) => {
+    const key = pageKey({ chapterId: display.chapter.id, page });
+    return { page, annotations: annotations[key], draft: role === 'current' && draft && pageKey(draft.position) === key ? draft.highlight : undefined };
+  };
   return (
     <div className="spread-layer" data-layer={role} aria-hidden={exposed ? undefined : true} inert={!exposed}>
-      <div className="page-slot" data-side="left"><PageView {...props} page={display.first} onAspect={onAspect} /></div>
+      <div className="page-slot" data-side="left"><PageView {...props} {...pageProps(display.first)} onAspect={onAspect} /></div>
       {double && (
         <div className="page-slot" data-side="right">
-          {display.last > display.first ? <PageView {...props} page={display.last} /> : <div className="paper paper-blank" aria-hidden="true" />}
+          {display.last > display.first ? <PageView {...props} {...pageProps(display.last)} /> : <div className="paper paper-blank" aria-hidden="true" />}
         </div>
       )}
     </div>
@@ -136,7 +170,17 @@ function TurnSheet({ book, double, direction, onFinished }: {
       output.height = Math.min(source.height, Math.ceil(parseFloat(box.style.height) * 1.5));
       output.style.width = box.style.width;
       output.style.height = box.style.height;
-      output.getContext('2d')?.drawImage(source, 0, 0, output.width, output.height);
+      const context = output.getContext('2d');
+      if (!context) return;
+      context.drawImage(source, 0, 0, output.width, output.height);
+      const marks = box.querySelectorAll<SVGRectElement>('[data-highlight] rect');
+      if (marks.length) {
+        context.fillStyle = getComputedStyle(marks[0]).fill;
+        for (const mark of marks) {
+          context.fillRect(mark.x.baseVal.value * output.width, mark.y.baseVal.value * output.height,
+            mark.width.baseVal.value * output.width, mark.height.baseVal.value * output.height);
+        }
+      }
     };
     paint(front.current, 'outgoing', moving);
     if (double) paint(back.current, 'incoming', other);
@@ -155,9 +199,11 @@ function TurnSheet({ book, double, direction, onFinished }: {
 const TURN_MS = 540;
 const ZOOM_LEVELS = [1, 1.25, 1.55, 2, 2.5];
 
-export function Reader({ book, position, animate, double, darkPaper, onPosition }: {
-  book: Book; position?: Position; animate: boolean; double: boolean; darkPaper: boolean; onPosition: (position: Position) => void;
+export function Reader({ book, position, animate, canSpread, singlePage, darkPaper, onPosition, onSinglePage }: {
+  book: Book; position?: Position; animate: boolean; canSpread: boolean; singlePage: boolean; darkPaper: boolean;
+  onPosition: (position: Position) => void; onSinglePage: (single: boolean) => void;
 }) {
+  const double = canSpread && !singlePage;
   const [shelf] = useState(() => new PdfShelf());
   const [cache] = useState(() => new PageCache(shelf));
   const [zoom, setZoom] = useState(0);
@@ -167,8 +213,19 @@ export function Reader({ book, position, animate, double, darkPaper, onPosition 
   const [space, setSpace] = useState({ width: 650, height: 520 });
   const viewport = useRef<HTMLDivElement>(null);
   const spread = useRef<HTMLDivElement>(null);
-  const touch = useRef<{ x: number; y: number } | null>(null);
+  const touch = useRef<{ x: number; y: number; time: number } | null>(null);
   const mouse = useRef<{ x: number; y: number } | null>(null);
+  const touchWord = useRef<Range | null>(null);
+  const buttonSelection = useRef<ReturnType<typeof pdfSelection>>(undefined);
+  const [annotations, setAnnotations] = useState<Record<string, PageAnnotations>>({});
+  const [annotationStatus, setAnnotationStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [marking, setMarking] = useState(false);
+  const [markSaving, setMarkSaving] = useState(false);
+  const [hasSelection, setHasSelection] = useState(false);
+  const [draft, setDraft] = useState<HighlightDraft>();
+  const [hint, setHint] = useState('');
+  const coarsePointer = useMedia('(pointer: coarse)');
   const [presented, setPresented] = useState<Position>(() => {
     const { chapter, page } = resolvePosition(book, position);
     return { chapterId: chapter.id, page };
@@ -176,7 +233,7 @@ export function Reader({ book, position, animate, double, darkPaper, onPosition 
   const settled = displayAt(book, position, double);
   const from = displayAt(book, presented, double);
   const previous = from.key === settled.key ? undefined : from;
-  const pending = previous && animate && zoom === 0 && turn?.target === settled.key && turn.darkPaper === darkPaper ? turn : undefined;
+  const pending = previous && animate && zoom === 0 && turn?.target === settled.key && turn.double === double && turn.darkPaper === darkPaper ? turn : undefined;
   const isPlaying = pending?.status === 'playing';
   const status = previous ? (pending?.status ?? 'loading') : undefined;
   const visible = previous && !isPlaying ? previous : settled;
@@ -185,7 +242,7 @@ export function Reader({ book, position, animate, double, darkPaper, onPosition 
   const globalLast = visible.offset + visible.last;
   const dimensions = previous ?? settled;
   const aspect = aspects[`${dimensions.chapter.id}:${dimensions.first}`] ?? 528 / 672;
-  const fit = Math.max(80, fitWidth(space.width, space.height, double, aspect));
+  const fit = Math.max(80, fitWidth(space.width, space.height, double, canSpread, aspect));
   const width = Math.round(fit * ZOOM_LEVELS[zoom]);
   const height = Math.round(width / aspect);
   const onSettled = useCallback(() => setRenders((value) => value + 1), []);
@@ -194,6 +251,7 @@ export function Reader({ book, position, animate, double, darkPaper, onPosition 
   }, []);
   const targetId = settled.chapter.id;
   const targetPage = settled.page;
+  const settledKey = settled.key;
   const presentTarget = useCallback(() => {
     setPresented({ chapterId: targetId, page: targetPage });
     setTurn(undefined);
@@ -202,11 +260,50 @@ export function Reader({ book, position, animate, double, darkPaper, onPosition 
   useLayoutEffect(() => {
     const element = viewport.current;
     if (!element) return;
-    const observer = new ResizeObserver(() => setSpace({ width: element.clientWidth, height: element.clientHeight }));
+    const observer = new ResizeObserver(() => {
+      const { clientWidth: width, clientHeight: height } = element;
+      setSpace((size) => size.width === width && size.height === height ? size : { width, height });
+    });
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
   useEffect(() => () => { cache.clear(); shelf.retain([]); }, [cache, shelf]);
+
+  useEffect(() => {
+    let active = true;
+    setAnnotationStatus('loading');
+    void readAnnotations(book.id).then((entries) => {
+      if (!active) return;
+      setAnnotations(Object.fromEntries(entries.map((entry) => [pageKey(entry), entry])));
+      setAnnotationStatus('ready');
+    }).catch(() => { if (active) setAnnotationStatus('error'); });
+    return () => { active = false; };
+  }, [book]);
+
+  useEffect(() => {
+    const update = () => setHasSelection(Boolean(pdfSelection(spread.current)?.samePage));
+    document.addEventListener('selectionchange', update);
+    return () => document.removeEventListener('selectionchange', update);
+  }, []);
+
+  const clearMarking = useCallback(() => {
+    if (pdfSelection(spread.current)) window.getSelection()?.removeAllRanges();
+    setHasSelection(false);
+    setMarking(false);
+    setDraft(undefined);
+    buttonSelection.current = undefined;
+    touchWord.current = null;
+  }, []);
+
+  useLayoutEffect(() => {
+    clearMarking();
+    setHint('');
+  }, [settledKey, clearMarking]);
+
+  const writeAnnotations = useCallback(async (page: Position, change: (previous: typeof noAnnotations) => typeof noAnnotations) => {
+    const result = await changeAnnotations(book.id, page, change);
+    setAnnotations((entries) => ({ ...entries, [pageKey(page)]: result }));
+  }, [book.id]);
   useEffect(() => {
     const active = [settled.chapter.id, ...(previous ? [previous.chapter.id] : [])];
     for (const index of [settled.index - 1, settled.index + 1]) {
@@ -219,7 +316,6 @@ export function Reader({ book, position, animate, double, darkPaper, onPosition 
 
   // Warm the next and previous spreads one page at a time between interactions.
   // The actual reader shares their render tasks if the user gets there first.
-  const settledKey = settled.key;
   useEffect(() => {
     if (status || zoom !== 0 || !animate) return;
     const pages = Array.from(spread.current?.querySelectorAll('[data-layer="current"] .pdf-page') ?? []);
@@ -305,7 +401,7 @@ export function Reader({ book, position, animate, double, darkPaper, onPosition 
     if (status) return;
     const target = adjacent(book, settled, double, direction);
     if (!target) return;
-    if (animate && zoom === 0) setTurn({ target: displayAt(book, target, double).key, darkPaper, direction, status: 'loading' });
+    if (animate && zoom === 0) setTurn({ target: displayAt(book, target, double).key, double, darkPaper, direction, status: 'loading' });
     onPosition(target);
   }, [animate, book, darkPaper, double, onPosition, settled, status, zoom]);
 
@@ -313,28 +409,75 @@ export function Reader({ book, position, animate, double, darkPaper, onPosition 
     function onKey(event: KeyboardEvent) {
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
         || document.querySelector('dialog[open]') || (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest('input,textarea,select')))) return;
+      if (event.key === 'Escape' && (marking || hasSelection)) {
+        clearMarking();
+        setHint('');
+        return;
+      }
       if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+        if (marking || pdfSelection(spread.current)) return;
         event.preventDefault();
         step(event.key === 'ArrowRight' ? 'next' : 'prev');
       }
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [step]);
+  }, [step, marking, hasSelection, clearMarking]);
 
   const [editingPage, setEditingPage] = useState(false);
   const [requestedPage, setRequestedPage] = useState('');
   const label = `Seite ${globalFirst}${globalLast !== globalFirst ? `–${globalLast}` : ''} von ${total}`;
   const role = previous ? 'incoming' : 'current';
-  const layerProps = { double, cache, width, height, darkPaper, onSettled, onAspect };
+  const layerProps = { double, cache, width, height, darkPaper, onSettled, onAspect, annotations, draft };
   const changeZoom = (value: number) => { setTurn(undefined); setZoom(value); };
+  const pages = visible.first === visible.last ? [visible.first] : [visible.first, visible.last];
+  const annotationCount = pages.reduce((sum, page) => {
+    const entry = annotations[pageKey({ chapterId: visible.chapter.id, page })];
+    return sum + (entry?.note ? 1 : 0) + (entry?.highlights.length ?? 0);
+  }, 0);
+  const markHelp = coarsePointer
+    ? 'Tippe auf das erste und optional auf das letzte Wort. Tippe dann auf „Markierung speichern“.'
+    : 'Wähle Text auf einer PDF-Seite aus und klicke dann auf „Markierung speichern“.';
+
+  async function markText() {
+    const selection = pdfSelection(spread.current) ?? buttonSelection.current;
+    buttonSelection.current = undefined;
+    if (selection && !selection.samePage) {
+      setHint('Bitte wähle Text auf nur einer PDF-Seite aus.');
+      return;
+    }
+    const candidate = selection ? makeHighlight(selection.range) : draft;
+    if (!candidate) {
+      const layers = Array.from(spread.current?.querySelectorAll('[data-layer="current"] .textLayer') ?? []);
+      if (!layers.length || layers.some((layer) => !layer.getAttribute('data-text') || layer.getAttribute('data-text') === 'loading')) {
+        setHint('Die PDF-Seite wird noch geladen.');
+      } else if (layers.every((layer) => layer.getAttribute('data-text') === 'empty')) {
+        setHint('Diese Seite enthält keinen auswählbaren Text. Bei Scans ohne Textschicht sind nur Seitennotizen möglich.');
+      } else if (layers.every((layer) => layer.getAttribute('data-text') !== 'available')) {
+        setHint('Der PDF-Text ist nicht verfügbar. Seitennotizen sind weiterhin möglich.');
+      } else {
+        setMarking(true);
+        setHint(`${markHelp} Scans ohne Textschicht lassen sich nicht markieren.`);
+      }
+      return;
+    }
+    setMarkSaving(true);
+    try {
+      const item = { ...candidate.highlight, id: crypto.randomUUID() };
+      await writeAnnotations(candidate.position, (previous) => ({ ...previous, highlights: [...previous.highlights, item] }));
+      clearMarking();
+      setHint('Markierung gespeichert.');
+    } catch {
+      setHint('Die Markierung konnte nicht gespeichert werden. Bitte versuche es erneut.');
+    } finally { setMarkSaving(false); }
+  }
 
   return (
-    <section className="reader" aria-label="PDF-Leseansicht" data-double={double} data-zoomed={zoom > 0}>
+    <section className="reader" aria-label="PDF-Leseansicht" data-double={double} data-zoomed={zoom > 0} data-marking={marking}>
       <div className="reader-viewport" ref={viewport}
         onTouchStart={(event) => {
           const point = event.touches[0];
-          touch.current = event.touches.length === 1 && zoom === 0 ? { x: point.clientX, y: point.clientY } : null;
+          touch.current = event.touches.length === 1 ? { x: point.clientX, y: point.clientY, time: performance.now() } : null;
         }}
         onTouchCancel={() => { touch.current = null; }}
         onTouchEnd={(event) => {
@@ -344,7 +487,19 @@ export function Reader({ book, position, animate, double, darkPaper, onPosition 
           const point = event.changedTouches[0];
           const x = point.clientX - start.x;
           const y = point.clientY - start.y;
-          if (Math.abs(x) > 58 && Math.abs(x) > Math.abs(y) * 1.5 && !window.getSelection()?.toString()) step(x < 0 ? 'next' : 'prev');
+          if (status || pdfSelection(spread.current)) return;
+          if (marking && !markSaving && Math.hypot(x, y) < 10 && performance.now() - start.time < 450) {
+            const word = wordAtPoint(point.clientX, point.clientY, spread.current);
+            if (!word) return;
+            const first = touchWord.current;
+            const next = makeHighlight(first ? joinWords(first, word) : word);
+            if (!next) return;
+            touchWord.current = first ? null : word;
+            setDraft(next);
+            setHint(first ? 'Tippe auf „Markierung speichern“.' : 'Tippe auf das letzte Wort oder speichere dieses Wort als Markierung.');
+          } else if (!marking && zoom === 0 && Math.abs(x) > 58 && Math.abs(x) > Math.abs(y) * 1.5) {
+            step(x < 0 ? 'next' : 'prev');
+          }
         }}
       >
         <div className="reader-sizing">
@@ -364,10 +519,10 @@ export function Reader({ book, position, animate, double, darkPaper, onPosition 
               mouse.current = null;
               if (!start || event.detail === 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
                 || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 5) return;
-              // A previous selection may persist through pointerup in Chromium.
-              // Only a new drag should suppress navigation; an ordinary click clears it.
-              const selection = window.getSelection();
-              if (selection?.anchorNode && event.currentTarget.contains(selection.anchorNode)) selection.removeAllRanges();
+              // Text clicks must support word selection and its double-click
+              // sequence. The paper around the text still works as before.
+              if (marking || (event.target instanceof Element && event.target.closest('.textLayer span:not(.markedContent, [role="img"])'))) return;
+              if (pdfSelection(event.currentTarget)) window.getSelection()?.removeAllRanges();
               const bounds = event.currentTarget.getBoundingClientRect();
               step(event.clientX >= bounds.left + bounds.width / 2 ? 'next' : 'prev');
             }}
@@ -379,6 +534,20 @@ export function Reader({ book, position, animate, double, darkPaper, onPosition 
         </div>
       </div>
       <div className="reader-footer">
+        <div className="annotation-controls" role="group" aria-label="Anmerkungen">
+          <button className="reader-tool" aria-label="Seitennotizen und Markierungen" title="Seitennotizen und Markierungen öffnen"
+            disabled={Boolean(status) || annotationStatus !== 'ready'} onClick={() => { clearMarking(); setHint(''); setNotesOpen(true); }}>
+            <StickyNote size={17} /> <span>Notizen</span>{annotationCount > 0 && <span className="annotation-badge">{annotationCount}</span>}
+          </button>
+          <button className="reader-tool" aria-pressed={marking} disabled={Boolean(status) || markSaving || annotationStatus !== 'ready'}
+            onPointerDown={() => { buttonSelection.current = pdfSelection(spread.current); }}
+            onMouseDown={(event) => { if (buttonSelection.current) event.preventDefault(); }}
+            onClick={() => void markText()}>
+            <Highlighter size={17} /> <span>{hasSelection || draft ? 'Markierung speichern' : 'Text markieren'}</span>
+          </button>
+          {marking && <button className="reader-tool cancel-mark" aria-label="Markieren beenden" title="Markieren beenden"
+            onClick={() => { clearMarking(); setHint(''); }}>×</button>}
+        </div>
         <div className="page-controls" role="group" aria-label="Seitennavigation">
           <button className="icon-button page-arrow" aria-label="Vorherige Seite" title="Vorherige Seite (←)" disabled={globalFirst === 1 || Boolean(status)} onClick={() => step('prev')}><ChevronLeft size={21} /></button>
           <div className="book-progress">
@@ -389,24 +558,44 @@ export function Reader({ book, position, animate, double, darkPaper, onPosition 
                   onKeyDown={(event) => { if (event.key === 'Escape') setEditingPage(false); }} />
                 <button type="submit" className="text-button">Los</button>
               </form>
-            ) : <button className="text-button" aria-label={`Zu Seite springen (${label})`} onClick={() => { setRequestedPage(String(globalFirst)); setEditingPage(true); }}>{label}</button>}
+            ) : <button className="text-button" aria-label={`Zu Seite springen (${label})`} onClick={() => { setRequestedPage(String(visible.offset + visible.page)); setEditingPage(true); }}>{label}</button>}
             </div>
             <progress aria-label="Lesefortschritt" value={globalLast} max={total} />
           </div>
           <button className="icon-button page-arrow" aria-label="Nächste Seite" title="Nächste Seite (→)" disabled={globalLast === total || Boolean(status)} onClick={() => step('next')}><ChevronRight size={21} /></button>
         </div>
-        <div className="zoom-controls" role="group" aria-label="Vergrößerung">
-          <button className="icon-button" aria-label="Verkleinern" disabled={zoom === 0} onClick={() => changeZoom(zoom - 1)}><Minus size={16} /></button>
-          <button className="text-button zoom-value" aria-label="Vergrößerung zurücksetzen" onClick={() => changeZoom(0)}>{Math.round(ZOOM_LEVELS[zoom] * 100)} %</button>
-          <button className="icon-button" aria-label="Vergrößern" disabled={zoom === ZOOM_LEVELS.length - 1} onClick={() => changeZoom(zoom + 1)}><Plus size={16} /></button>
+        <div className="reader-view-controls">
+          {canSpread ? <div className="layout-controls" role="group" aria-label="Seitenansicht">
+            <button className="reader-tool" aria-pressed={double} title="Doppelseite anzeigen" onClick={() => onSinglePage(false)}>
+              <BookOpen size={17} /> <span>Doppelseite</span>
+            </button>
+            <button className="reader-tool" aria-pressed={!double} title="Einzelseite größer anzeigen" onClick={() => onSinglePage(true)}>
+              <Square size={16} /> <span>Einzelseite</span>
+            </button>
+          </div> : null}
+          <div className="zoom-controls" role="group" aria-label="Vergrößerung">
+            <button className="icon-button" aria-label="Verkleinern" disabled={zoom === 0} onClick={() => changeZoom(zoom - 1)}><Minus size={16} /></button>
+            <button className="text-button zoom-value" aria-label="Vergrößerung zurücksetzen" onClick={() => changeZoom(0)}>{Math.round(ZOOM_LEVELS[zoom] * 100)} %</button>
+            <button className="icon-button" aria-label="Vergrößern" disabled={zoom === ZOOM_LEVELS.length - 1} onClick={() => changeZoom(zoom + 1)}><Plus size={16} /></button>
+          </div>
         </div>
+        {(hint || annotationStatus === 'error') && <p className="reader-hint" role="status">
+          {annotationStatus === 'error' ? 'Notizen und Markierungen konnten nicht aus dem lokalen Speicher geladen werden.' : hint}
+        </p>}
       </div>
+      {notesOpen && <AnnotationDialog chapter={visible.chapter} pages={pages} initial={visible.page} entries={annotations}
+        onChange={writeAnnotations} onClose={() => setNotesOpen(false)} />}
       <span className="sr-only" aria-live="polite">{label}</span>
     </section>
   );
 }
 
-function fitWidth(width: number, height: number, double: boolean, aspect: number) {
+function fitWidth(width: number, height: number, double: boolean, canSpread: boolean, aspect: number) {
   const reserves = width >= 675 ? 56 : 26;
-  return Math.min((width - reserves) / (double ? 2 : 1), Math.max(80, height - 38) * aspect, double ? 560 : 680);
+  const available = width - reserves;
+  const fullHeight = Math.max(80, height - 38) * aspect;
+  const spreadLeaf = Math.min(available / 2, fullHeight, 560);
+  // When fit-to-height makes both layouts the same size, allow a little
+  // vertical scrolling in the explicit single-page view to show more detail.
+  return double ? spreadLeaf : Math.min(available, Math.max(fullHeight, canSpread ? spreadLeaf * 1.2 : 0), 680);
 }
