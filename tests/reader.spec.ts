@@ -22,7 +22,7 @@ async function settings(page: Page) {
 
 async function openDrawerIfNeeded(page: Page) {
   const drawer = page.getByRole('button', { name: 'Bibliothek', exact: true });
-  if (await drawer.isVisible()) await drawer.click();
+  if (await drawer.getAttribute('aria-expanded') === 'false') await drawer.click();
 }
 
 async function watchForBlankSpread(page: Page) {
@@ -39,8 +39,8 @@ async function watchForBlankSpread(page: Page) {
 }
 
 test('renders real PDF pages, turns them and opens the selected chapter', async ({ page }, info) => {
-  const mobile = info.project.name.startsWith('phone');
-  const last = mobile ? 1 : 2;
+  const single = !info.project.name.startsWith('desktop');
+  const last = single ? 1 : 2;
   await openDemo(page);
   await expect(current(page).locator('.pdf-page')).toHaveCount(last);
   await expect(current(page).locator('.textLayer').first()).toContainText('Wanderungen');
@@ -51,19 +51,19 @@ test('renders real PDF pages, turns them and opens the selected chapter', async 
     return pixels;
   });
   expect(ink).toBeGreaterThan(30);
-  await expect(count(page, mobile ? 'Seite 1 von 8' : 'Seite 1–2 von 8')).toBeVisible();
+  await expect(count(page, single ? 'Seite 1 von 8' : 'Seite 1–2 von 8')).toBeVisible();
 
   await next(page).click();
   await expect(page.locator('.book')).toHaveAttribute('data-turn', 'playing');
   await expect(page.locator('.turn-front canvas')).toHaveJSProperty('width', await page.locator('[data-layer="outgoing"] [data-rendered="true"] canvas').last().evaluate((canvas: HTMLCanvasElement) => canvas.width));
   await expect.poll(() => page.locator('.turn-sheet').evaluate((element) => getComputedStyle(element).transform)).toMatch(/^matrix3d/);
   await expect(current(page).locator('[data-rendered="true"]').first()).toBeVisible();
-  await expect(count(page, mobile ? 'Seite 2 von 8' : 'Seite 3–4 von 8')).toBeVisible();
+  await expect(count(page, single ? 'Seite 2 von 8' : 'Seite 3–4 von 8')).toBeVisible();
 
   await watchForBlankSpread(page);
   await openDrawerIfNeeded(page);
   await page.getByRole('navigation', { name: 'Kapitel' }).getByRole('button', { name: /Über dem Tal/ }).click();
-  await expect(count(page, mobile ? 'Seite 5 von 8' : 'Seite 5–6 von 8')).toBeVisible();
+  await expect(count(page, single ? 'Seite 5 von 8' : 'Seite 5–6 von 8')).toBeVisible();
   await expect(current(page).locator('.textLayer').first()).toContainText('Über dem Tal');
   await expect(page.locator('.book')).not.toHaveAttribute('data-test-flashed', 'true');
   await page.getByRole('button', { name: 'Vergrößern', exact: true }).click();
@@ -75,7 +75,7 @@ test('renders real PDF pages, turns them and opens the selected chapter', async 
 });
 
 test('remembers dark mode and disabled animation, and honors reduced motion', async ({ page }, info) => {
-  const mobile = info.project.name.startsWith('phone');
+  const single = !info.project.name.startsWith('desktop');
   await openDemo(page);
   await settings(page);
   await preference(page, 'Dunkelmodus').check();
@@ -84,11 +84,11 @@ test('remembers dark mode and disabled animation, and honors reduced motion', as
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await watchForBlankSpread(page);
   await next(page).click();
-  await expect(count(page, mobile ? 'Seite 2 von 8' : 'Seite 3–4 von 8')).toBeVisible();
+  await expect(count(page, single ? 'Seite 2 von 8' : 'Seite 3–4 von 8')).toBeVisible();
   await expect(page.locator('.turn-sheet')).toHaveCount(0);
   await expect(page.locator('.book')).not.toHaveAttribute('data-test-flashed', 'true');
   await page.reload();
-  await expect(count(page, mobile ? 'Seite 2 von 8' : 'Seite 3–4 von 8')).toBeVisible();
+  await expect(count(page, single ? 'Seite 2 von 8' : 'Seite 3–4 von 8')).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await settings(page);
@@ -97,7 +97,7 @@ test('remembers dark mode and disabled animation, and honors reduced motion', as
   await expect(page.getByText('Dein System wünscht weniger Bewegung. Das hat Vorrang.')).toBeVisible();
   await page.getByRole('button', { name: 'Schließen', exact: true }).click();
   await page.keyboard.press('ArrowRight');
-  await expect(count(page, mobile ? 'Seite 3 von 8' : 'Seite 5–6 von 8')).toBeVisible();
+  await expect(count(page, single ? 'Seite 3 von 8' : 'Seite 5–6 von 8')).toBeVisible();
   await expect(page.locator('.turn-sheet')).toHaveCount(0);
 });
 
@@ -193,4 +193,66 @@ test('imports a PDF from the mobile toolbar and reopens it after reload', async 
   await page.reload();
   await expect(count(page, 'Seite 2 von 4')).toBeVisible();
   await expect(current(page).locator('.textLayer')).toContainText('Ein anderer Blick');
+});
+
+test('keeps the document and page controls reachable when the library toggles', async ({ page }, info) => {
+  const drawer = !info.project.name.startsWith('desktop');
+  await openDemo(page);
+  const library = page.getByRole('complementary', { name: 'Bibliothek' });
+  const toggle = page.getByRole('button', { name: 'Bibliothek', exact: true });
+  const spreadBefore = await current(page).locator('canvas').first().boundingBox();
+  const controls = page.getByRole('group', { name: 'Seitennavigation' });
+  await expect(controls.getByRole('button', { name: 'Nächste Seite' })).toBeVisible();
+  if (drawer) {
+    await expect(library).toHaveCount(0);
+    await page.getByRole('button', { name: /Kapitel wählen/ }).click();
+    await expect(library).toBeVisible();
+    await expect(page.getByRole('main')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('button', { name: /Kapitel wählen/ })).toBeFocused();
+  } else {
+    await expect(library).toBeVisible();
+    await toggle.click();
+    await expect(library).toHaveCount(0);
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByRole('button', { name: 'PDF hinzufügen', exact: true })).toBeVisible();
+    const spreadAfter = await current(page).locator('canvas').first().boundingBox();
+    expect(spreadAfter!.width).toBeGreaterThanOrEqual(spreadBefore!.width);
+    await toggle.click();
+    await expect(library).toBeVisible();
+  }
+  await expect(controls.getByRole('button', { name: 'Nächste Seite' })).toBeEnabled();
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+});
+
+test('offers browser installation help when no native prompt is available', async ({ page }) => {
+  // A local HTTP test on a nonstandard port can still be installable in Chromium;
+  // suppress the event before the app hears it to exercise the other browser path.
+  await page.addInitScript(() => window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true));
+  await openDemo(page);
+  await openDrawerIfNeeded(page);
+  await page.getByRole('button', { name: 'App installieren' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Leseatelier installieren' });
+  await expect(dialog).toContainText('Zum Home-Bildschirm');
+  await expect(dialog).toContainText('vollständige Leseatelier-Website');
+  await dialog.getByRole('button', { name: 'Fertig' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'App installieren' })).toBeFocused();
+});
+
+test('keeps the reading position on a tablet when rotating the display', async ({ page }, info) => {
+  test.skip(info.project.name !== 'tablet-chromium', 'Covers tablet portrait and landscape layouts.');
+  await openDemo(page);
+  await next(page).click();
+  await expect(current(page).locator('[data-rendered="true"]')).toHaveCount(1);
+  await expect(count(page, 'Seite 2 von 8')).toBeVisible();
+  await page.setViewportSize({ width: 1180, height: 820 });
+  await expect(current(page).locator('[data-rendered="true"]')).toHaveCount(2);
+  await expect(count(page, 'Seite 1–2 von 8')).toBeVisible();
+  await page.setViewportSize({ width: 820, height: 1180 });
+  await expect(count(page, 'Seite 2 von 8')).toBeVisible();
+  await expect(current(page).locator('.textLayer')).toContainText('Der Aufbruch');
 });

@@ -1,10 +1,9 @@
-import { BookOpen, BookOpenText, ChevronDown, ChevronRight, Download, Ellipsis, Library, LockKeyhole, Moon, Plus, Settings2, Sun, Upload, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { BookOpen, ChevronDown, Download, Moon, PanelLeft, Pencil, Plus, Settings2, Sun, Upload, X } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
-import '@fontsource-variable/inter';
-import '@fontsource-variable/lora';
-import '@fontsource-variable/lora/wght-italic.css';
+import '@fontsource-variable/inter/wght.css';
+import '@fontsource-variable/lora/wght.css';
 import './pdf-text.css';
 import './styles.css';
 import { BookEditor, InstallDialog, SettingsDialog } from './dialogs';
@@ -20,13 +19,14 @@ function App() {
   const [settings, setSettings] = useState<Settings>(defaults);
   const [loaded, setLoaded] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [sidebarHidden, setSidebarHidden] = useState(false);
   const [modal, setModal] = useState<{ type: 'edit'; book?: Book; files?: File[] } | { type: 'settings' | 'install' }>();
   const [warning, setWarning] = useState('');
   const [dragging, setDragging] = useState(false);
   const [install, setInstall] = useState<InstallEvent>();
   const [installed, setInstalled] = useState(() => matchMedia('(display-mode: standalone)').matches || (navigator as Navigator & { standalone?: boolean }).standalone);
-  const mobile = useMedia('(max-width: 965px)');
-  const spreadSpace = useMedia('(min-width: 675px)');
+  const mobile = useMedia('(max-width: 965px), (max-width: 1099px) and (orientation: portrait)');
+  const spreadSpace = useMedia('(min-width: 675px) and (min-height: 500px) and (orientation: landscape), (min-width: 1100px) and (min-height: 500px)');
   const reduced = useMedia('(prefers-reduced-motion: reduce)');
   const book = books.find(({ id }) => id === selected) ?? demo;
   const position = positions[book.id];
@@ -34,6 +34,7 @@ function App() {
   const dragDepth = useRef(0);
   const libraryButton = useRef<HTMLButtonElement>(null);
   const closeLibraryButton = useRef<HTMLButtonElement>(null);
+  const drawerTrigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     void readLibrary().then((saved) => {
@@ -56,15 +57,15 @@ function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = settings.dark ? 'dark' : 'light';
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', settings.dark ? '#222923' : '#f5f0e7');
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', settings.dark ? '#242523' : '#f6f5f1');
   }, [settings.dark]);
 
   const closeLibrary = useCallback(() => {
     setLibraryOpen(false);
-    if (mobile) requestAnimationFrame(() => libraryButton.current?.focus());
-  }, [mobile]);
+    if (libraryOpen) requestAnimationFrame(() => (drawerTrigger.current ?? libraryButton.current)?.focus());
+  }, [libraryOpen]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!libraryOpen || !mobile) return;
     closeLibraryButton.current?.focus();
     const dismiss = (event: KeyboardEvent) => { if (event.key === 'Escape' && !document.querySelector('dialog[open]')) closeLibrary(); };
@@ -107,10 +108,11 @@ function App() {
   }
 
   const allBooks = [...books, demo];
-  const showLibrary = mobile && libraryOpen;
+  const drawerOpen = mobile && libraryOpen;
+  const showLibrary = mobile ? drawerOpen : !sidebarHidden;
 
   return (
-    <div className="app-shell"
+    <div className="app-shell" data-sidebar-hidden={!mobile && sidebarHidden}
       onDragEnter={(event) => {
         if (modal || !event.dataTransfer.types.includes('Files')) return;
         event.preventDefault();
@@ -134,31 +136,29 @@ function App() {
         }
       }}
     >
-      {showLibrary && <button className="sidebar-backdrop" onClick={closeLibrary} aria-label="Bibliothek schließen" tabIndex={-1} />}
-      <aside className="sidebar" id="bibliothek" aria-label="Bibliothek" data-open={showLibrary} inert={mobile && !showLibrary}>
+      {drawerOpen && <button className="sidebar-backdrop" onClick={closeLibrary} aria-label="Bibliothek schließen" tabIndex={-1} />}
+      <aside className="sidebar" id="bibliothek" aria-label="Bibliothek" data-open={showLibrary} inert={!showLibrary}>
         <div className="brand">
-          <div className="brand-icon"><BookOpen size={23} strokeWidth={1.6} /></div>
-          <div><p>Leseatelier<span>.</span></p><small>PDF-LESEPLATZ</small></div>
+          <BookOpen size={21} strokeWidth={1.55} aria-hidden="true" />
+          <p>Leseatelier</p>
           <button ref={closeLibraryButton} className="icon-button sidebar-close" aria-label="Seitenmenü schließen" onClick={closeLibrary}><X size={21} /></button>
         </div>
-        <button className="primary-button add-book" onClick={() => openEditor()} disabled={!loaded}><Plus size={19} /> PDF hinzufügen</button>
-
         <nav className="library-nav" aria-label="Bücher">
-          <h2 className="eyebrow"><Library size={15} /> Bibliothek</h2>
+          <h2 className="section-label">Bibliothek</h2>
           {allBooks.map((item) => {
             const active = item.id === book.id;
             return (
               <button key={item.id} className="library-book" aria-current={active ? 'true' : undefined} onClick={() => chooseBook(item.id)} disabled={!loaded}>
-                <span className="mini-cover"><BookOpenText size={17} strokeWidth={1.5} /></span>
+                <BookOpen size={16} strokeWidth={1.6} aria-hidden="true" />
                 <span className="library-book-label"><strong>{item.title}</strong><small>{item.id === demo.id ? 'Beispielbuch' : `${item.chapters.length} Kapitel`}</small></span>
-                {active && <ChevronRight className="book-selected" size={16} aria-hidden="true" />}
               </button>
             );
           })}
+          <button className="add-book" onClick={() => openEditor()} disabled={!loaded}><Plus size={17} /> PDF hinzufügen</button>
         </nav>
 
         <nav className="chapters-nav" aria-label="Kapitel">
-          <h2 className="eyebrow">In diesem Buch</h2>
+          <h2 className="section-label">Kapitel</h2>
           <ol>
             {book.chapters.map((item, index) => (
               <li key={item.id}>
@@ -174,38 +174,38 @@ function App() {
         </nav>
 
         <div className="sidebar-footer">
-          {!installed && <button className="install-link" onClick={() => void installApp()}><Download size={17} /> App installieren</button>}
-          <div className="local-note"><LockKeyhole size={15} /><span>Deine PDFs bleiben auf diesem Gerät.</span></div>
+          {!installed && <button className="install-link" onClick={(event) => {
+            event.currentTarget.focus();
+            void installApp();
+          }}><Download size={17} /> App installieren</button>}
         </div>
       </aside>
 
-      <main className="main" inert={showLibrary}>
+      <main className="main" inert={drawerOpen} aria-hidden={drawerOpen || undefined}>
         <header className="topbar">
-          <div className="crumbs">
-            <button className="mobile-library" ref={libraryButton} aria-controls="bibliothek" aria-expanded={showLibrary} onClick={() => setLibraryOpen(true)}><Library size={18} /><span>Bibliothek</span></button>
-            <span className="desktop-crumb">Bibliothek</span><ChevronRight size={14} className="crumb-chevron" /><span className="crumb-current">{book.title}</span>
+          <button className="icon-button library-toggle" ref={libraryButton} aria-label="Bibliothek" title={showLibrary ? 'Bibliothek ausblenden' : 'Bibliothek öffnen'} aria-controls="bibliothek" aria-expanded={showLibrary} onClick={(event) => {
+            if (mobile) { drawerTrigger.current = event.currentTarget; setLibraryOpen(true); }
+            else setSidebarHidden(!sidebarHidden);
+          }}><PanelLeft size={20} strokeWidth={1.65} /></button>
+          <div className="reading-title">
+            <h1 title={book.title}>{book.title}</h1>
+            {mobile ? (
+              <button className="current-chapter" aria-label={`Kapitel wählen (${chapter.title})`} onClick={(event) => {
+                drawerTrigger.current = event.currentTarget;
+                setLibraryOpen(true);
+              }}><span>{chapter.title}</span><ChevronDown size={13} /></button>
+            ) : <p className="current-chapter" title={chapter.title}>{chapter.title}</p>}
           </div>
           <div className="top-actions">
-            <button className="icon-button mobile-add" aria-label="PDF hinzufügen" title="PDF hinzufügen" onClick={() => openEditor()} disabled={!loaded}><Plus size={22} /></button>
-            {book.id !== demo.id && <button className="icon-button" aria-label="Buch bearbeiten" title="Buch bearbeiten" onClick={() => openEditor(book)}><Ellipsis size={22} /></button>}
+            {!showLibrary && <button className="icon-button" aria-label="PDF hinzufügen" title="PDF hinzufügen" onClick={() => openEditor()} disabled={!loaded}><Plus size={21} /></button>}
+            {book.id !== demo.id && <button className="icon-button" aria-label="Buch bearbeiten" title="Buch bearbeiten" onClick={() => openEditor(book)}><Pencil size={17} /></button>}
             <button className="icon-button" aria-label="Dunkelmodus" aria-pressed={settings.dark} title={settings.dark ? 'Hellmodus einschalten' : 'Dunkelmodus einschalten'} onClick={() => updateSettings({ ...settings, dark: !settings.dark })} disabled={!loaded}>
-              {settings.dark ? <Sun size={20} /> : <Moon size={20} />}
+              {settings.dark ? <Sun size={19} /> : <Moon size={18} />}
             </button>
-            <button className="icon-button settings-button" aria-label="Leseeinstellungen" title="Leseeinstellungen" onClick={() => setModal({ type: 'settings' })} disabled={!loaded}><Settings2 size={20} /></button>
+            <button className="icon-button" aria-label="Leseeinstellungen" title="Leseeinstellungen" onClick={() => setModal({ type: 'settings' })} disabled={!loaded}><Settings2 size={19} /></button>
           </div>
         </header>
         {warning && <div className="app-warning" role="status">{warning}<button className="icon-button" aria-label="Meldung schließen" onClick={() => setWarning('')}><X size={16} /></button></div>}
-        <div className="reader-heading">
-          <div className="reader-tag"><span /><BookOpen size={13} /><span className="tag-text">Im Leseatelier</span><span /></div>
-          <h1>{book.title}</h1>
-          {mobile ? (
-            <button className="current-chapter" aria-label={`Kapitel wählen (${chapter.title})`} onClick={() => setLibraryOpen(true)}>
-              {String(book.chapters.indexOf(chapter) + 1).padStart(2, '0')} <span>·</span> {chapter.title}<ChevronDown size={14} />
-            </button>
-          ) : (
-            <p className="current-chapter">{String(book.chapters.indexOf(chapter) + 1).padStart(2, '0')} <span>·</span> {chapter.title}</p>
-          )}
-        </div>
         {loaded ? <Reader key={book.id} book={book} position={position} animate={settings.animation && !reduced} double={!settings.singlePage && spreadSpace} onPosition={updatePosition} /> : <p className="splash" role="status">Die Bibliothek wird geöffnet …</p>}
       </main>
       {dragging && <div className="global-drop"><Upload size={30} /> PDFs hier ablegen</div>}

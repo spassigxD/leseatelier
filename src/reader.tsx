@@ -1,4 +1,4 @@
-import { Bookmark, ChevronLeft, ChevronRight, CircleAlert, LoaderCircle, Minus, Plus } from 'lucide-react';
+import { ChevronLeft, ChevronRight, CircleAlert, LoaderCircle, Minus, Plus } from 'lucide-react';
 import { TextLayer, type RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { PdfShelf } from './pdf';
@@ -296,8 +296,7 @@ export function Reader({ book, position, animate, double, onPosition }: {
   const changeZoom = (value: number) => { setTurn(undefined); setZoom(value); };
 
   return (
-    <section className="reader" aria-label="PDF-Leseansicht" data-double={double} data-zoomed={zoom > 0}
-      style={{ '--book-width': `${width * (double ? 2 : 1)}px` } as CSSProperties}>
+    <section className="reader" aria-label="PDF-Leseansicht" data-double={double} data-zoomed={zoom > 0}>
       <div className="reader-viewport" ref={viewport}
         onTouchStart={(event) => {
           const point = event.touches[0];
@@ -324,12 +323,11 @@ export function Reader({ book, position, animate, double, onPosition }: {
           </div>
         </div>
       </div>
-      <button className="page-arrow page-prev" aria-label="Vorherige Seite" title="Vorherige Seite (←)" disabled={globalFirst === 1 || Boolean(status)} onClick={() => step('prev')}><ChevronLeft size={23} /></button>
-      <button className="page-arrow page-next" aria-label="Nächste Seite" title="Nächste Seite (→)" disabled={globalLast === total || Boolean(status)} onClick={() => step('next')}><ChevronRight size={23} /></button>
       <div className="reader-footer">
-        <div className="position-hint"><Bookmark size={15} /> <span>Lesestand auf diesem Gerät</span></div>
-        <div className="book-progress">
-          <div className="page-count">
+        <div className="page-controls" role="group" aria-label="Seitennavigation">
+          <button className="icon-button page-arrow" aria-label="Vorherige Seite" title="Vorherige Seite (←)" disabled={globalFirst === 1 || Boolean(status)} onClick={() => step('prev')}><ChevronLeft size={21} /></button>
+          <div className="book-progress">
+            <div className="page-count">
             {editingPage ? (
               <form onSubmit={(event) => { event.preventDefault(); if (requestedPage) jump(Number(requestedPage)); setEditingPage(false); }}>
                 <input aria-label="Seite eingeben" autoFocus type="number" min={1} max={total} value={requestedPage} onChange={(event) => setRequestedPage(event.target.value)}
@@ -337,10 +335,12 @@ export function Reader({ book, position, animate, double, onPosition }: {
                 <button type="submit" className="text-button">Los</button>
               </form>
             ) : <button className="text-button" aria-label={`Zu Seite springen (${label})`} onClick={() => { setRequestedPage(String(globalFirst)); setEditingPage(true); }}>{label}</button>}
+            </div>
+            <progress aria-label="Lesefortschritt" value={globalLast} max={total} />
           </div>
-          <progress aria-label="Lesefortschritt" value={globalLast} max={total} />
+          <button className="icon-button page-arrow" aria-label="Nächste Seite" title="Nächste Seite (→)" disabled={globalLast === total || Boolean(status)} onClick={() => step('next')}><ChevronRight size={21} /></button>
         </div>
-        <div className="zoom-controls" aria-label="Vergrößerung">
+        <div className="zoom-controls" role="group" aria-label="Vergrößerung">
           <button className="icon-button" aria-label="Verkleinern" disabled={zoom === 0} onClick={() => changeZoom(zoom - 1)}><Minus size={16} /></button>
           <button className="text-button zoom-value" aria-label="Vergrößerung zurücksetzen" onClick={() => changeZoom(0)}>{Math.round(ZOOM_LEVELS[zoom] * 100)} %</button>
           <button className="icon-button" aria-label="Vergrößern" disabled={zoom === ZOOM_LEVELS.length - 1} onClick={() => changeZoom(zoom + 1)}><Plus size={16} /></button>
@@ -352,6 +352,6 @@ export function Reader({ book, position, animate, double, onPosition }: {
 }
 
 function fitWidth(width: number, height: number, double: boolean, aspect: number) {
-  const reserves = width >= 660 ? 136 : 36;
-  return Math.min((width - reserves) / (double ? 2 : 1), Math.max(80, height - 23) * aspect, double ? 450 : 590);
+  const reserves = width >= 675 ? 56 : 26;
+  return Math.min((width - reserves) / (double ? 2 : 1), Math.max(80, height - 38) * aspect, double ? 560 : 680);
 }

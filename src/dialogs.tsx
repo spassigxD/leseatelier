@@ -1,5 +1,5 @@
-import { ArrowDown, ArrowUp, BookOpen, Download, FileText, GripVertical, Moon, Plus, RotateCw, Square, Trash2, Upload, X } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ArrowDown, ArrowUp, GripVertical, RotateCw, Trash2, Upload, X } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { inspectPdf } from './pdf';
 import { deleteBook, saveBook, type Book, type DraftChapter, type Settings } from './storage';
 
@@ -7,10 +7,14 @@ export function Dialog({ title, children, onClose, busy = false, wide = false }:
   title: string; children: ReactNode; onClose: () => void; busy?: boolean; wide?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = ref.current;
+    const opener = document.activeElement;
     dialog?.showModal();
-    return () => { if (dialog?.open) dialog.close(); };
+    return () => {
+      if (dialog?.open) dialog.close();
+      queueMicrotask(() => { if (opener instanceof HTMLElement && opener.isConnected) opener.focus(); });
+    };
   }, []);
   return (
     <dialog
@@ -121,7 +125,7 @@ export function BookEditor({ book, incoming, onSaved, onDeleted, onClose }: {
 
   return (
     <Dialog title={book ? 'Buch bearbeiten' : 'Ein neues Buch'} wide onClose={onClose} busy={busy || saving}>
-      <p className="dialog-copy">Fasse eine oder mehrere PDFs zu einem Buch zusammen. Jede Datei wird ein Kapitel.</p>
+      <p className="dialog-copy">Jede PDF wird ein Kapitel. Die Dateien bleiben auf diesem Gerät.</p>
       <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         <label className="field">Buchtitel<input maxLength={150} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="z. B. Meine Reiselektüre" required disabled={saving} /></label>
         <input ref={input} type="file" accept=".pdf,application/pdf" multiple hidden onChange={(event) => {
@@ -139,12 +143,12 @@ export function BookEditor({ book, incoming, onSaved, onDeleted, onClose }: {
             if (!saving) void addFiles(Array.from(event.dataTransfer.files));
           }}
         >
-          <span className="upload-icon">{busy ? <RotateCw size={21} className="spin" /> : <Upload size={21} />}</span>
+          {busy ? <RotateCw size={19} className="spin" /> : <Upload size={19} />}
           <span><strong>{busy ? 'PDFs werden geprüft …' : chapters.length ? 'Weitere PDFs hinzufügen' : 'PDFs auswählen'}</strong><small>oder Dateien hierher ziehen</small></span>
         </button>
         {chapters.length > 0 && (
           <section className="editor-chapters" aria-label="Kapitelreihenfolge">
-            <p className="eyebrow">Kapitelreihenfolge</p>
+            <h3 className="section-label">Kapitelreihenfolge</h3>
             <ol>
               {chapters.map((chapter, index) => (
                 <li key={chapter.id} className={dragged === chapter.id ? 'is-dragged' : ''}
@@ -160,7 +164,7 @@ export function BookEditor({ book, incoming, onSaved, onDeleted, onClose }: {
                     onDragStart={(event) => { event.dataTransfer.setData('text/plain', chapter.id); event.dataTransfer.effectAllowed = 'move'; setDragged(chapter.id); }}
                     onDragEnd={() => setDragged(undefined)}
                   ><GripVertical size={18} /></span>
-                  <FileText size={17} className="chapter-file-icon" aria-hidden="true" />
+                  <span className="edit-chapter-index" aria-hidden="true">{index + 1}</span>
                   <div className="edit-chapter-label">
                     <input aria-label={`Titel für Kapitel ${index + 1}`} maxLength={150} value={chapter.title}
                       disabled={saving} onChange={(event) => setChapters((list) => list.map((item) => item.id === chapter.id ? { ...item, title: event.target.value } : item))}
@@ -187,7 +191,7 @@ export function BookEditor({ book, incoming, onSaved, onDeleted, onClose }: {
             {book && <button type="button" className="quiet-button delete-book" disabled={busy || saving} onClick={() => setConfirmDelete(true)}><Trash2 size={16} /> Buch löschen</button>}
             <button type="button" className="quiet-button" disabled={busy || saving} onClick={onClose}>Abbrechen</button>
             <button type="submit" className="primary-button" disabled={!chapters.length || !title.trim() || busy || saving}>
-              {book ? <BookOpen size={17} /> : <Plus size={17} />}{saving ? 'Wird gespeichert …' : book ? 'Änderungen speichern' : 'Buch erstellen'}
+              {saving ? 'Wird gespeichert …' : book ? 'Änderungen speichern' : 'Buch erstellen'}
             </button>
           </div>
         )}
@@ -203,16 +207,17 @@ export function SettingsDialog({ settings, reduced, onChange, onClose }: {
   return (
     <Dialog title="Leseeinstellungen" onClose={onClose}>
       <div className="setting-list">
-        <label><Moon size={19} /><span><strong>Dunkelmodus</strong><small>Auch die PDF-Seiten werden abgedunkelt.</small></span>
+        <label><span><strong>Dunkelmodus</strong><small>Dunkle Oberfläche und abgedunkelte PDF-Seiten.</small></span>
           <input type="checkbox" role="switch" checked={settings.dark} onChange={() => toggle('dark')} />
         </label>
-        <label><BookOpen size={19} /><span><strong>Umblätteranimation</strong><small>{reduced ? 'Dein System wünscht weniger Bewegung. Das hat Vorrang.' : 'Blätter mit einer bewegten Papierseite um.'}</small></span>
+        <label><span><strong>Umblätteranimation</strong><small>{reduced ? 'Dein System wünscht weniger Bewegung. Das hat Vorrang.' : 'Seitenwechsel mit sichtbarer Papierbewegung.'}</small></span>
           <input type="checkbox" role="switch" checked={settings.animation} onChange={() => toggle('animation')} />
         </label>
-        <label><Square size={19} /><span><strong>Einzelseiten</strong><small>Auch auf breiten Bildschirmen nur eine Seite zeigen.</small></span>
+        <label><span><strong>Einzelseiten</strong><small>Auch auf breiten Bildschirmen nur eine Seite zeigen.</small></span>
           <input type="checkbox" role="switch" checked={settings.singlePage} onChange={() => toggle('singlePage')} />
         </label>
       </div>
+      <div className="dialog-actions"><button className="quiet-button" onClick={onClose}>Fertig</button></div>
     </Dialog>
   );
 }
@@ -220,12 +225,13 @@ export function SettingsDialog({ settings, reduced, onChange, onClose }: {
 export function InstallDialog({ onClose }: { onClose: () => void }) {
   return (
     <Dialog title="Leseatelier installieren" onClose={onClose}>
-      <p className="dialog-copy">Öffne Leseatelier wie eine eigene App. Nach dem ersten Laden kannst du deine gespeicherten Bücher auch offline lesen.</p>
+      <p className="dialog-copy">Öffne zuerst die vollständige Leseatelier-Website im Browser. Die Vorschau im Projekt ist keine installierbare App.</p>
       <ul className="install-steps">
-        <li><strong>Windows oder Android:</strong> Wähle im Menü von Chrome oder Edge <em>App installieren</em> bzw. <em>Zum Startbildschirm hinzufügen</em>.</li>
+        <li><strong>Windows:</strong> Wähle im Menü von Chrome oder Edge <em>Leseatelier installieren</em> bzw. <em>Diese Website als App installieren</em>.</li>
+        <li><strong>Android:</strong> Wähle im Chrome-Menü <em>App installieren</em> oder <em>Zum Startbildschirm hinzufügen</em>.</li>
         <li><strong>iPhone oder iPad:</strong> Öffne Leseatelier in Safari und wähle im Teilen-Menü <em>Zum Home-Bildschirm</em>.</li>
       </ul>
-      <div className="dialog-actions"><button className="primary-button" onClick={onClose}><Download size={17} />Verstanden</button></div>
+      <div className="dialog-actions"><button className="quiet-button" onClick={onClose}>Fertig</button></div>
     </Dialog>
   );
 }
