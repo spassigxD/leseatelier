@@ -178,3 +178,25 @@ test('one-page books show completion and unavailable counts do not fake a total'
   await expect(slider(page)).toHaveCount(0);
   await expect(current(page).locator('[data-rendered="true"]')).toBeVisible();
 });
+
+test.describe('cold chapter seeking', () => {
+  test.use({ serviceWorkers: 'block' });
+  test('keeps the released destination visible until its PDF is ready', async ({ page }, info) => {
+    test.skip(info.project.name !== 'desktop-chromium', 'Deterministic delayed PDF request.');
+    let unblock!: () => void;
+    const gate = new Promise<void>((resolve) => { unblock = resolve; });
+    await page.route('**/beispiel/ueber-dem-tal.pdf', async (route) => {
+      await gate;
+      await route.continue();
+    });
+    try {
+      await openDemo(page);
+      const end = await railPoint(page, .99);
+      await page.mouse.click(end.x, end.y);
+      await expect(slider(page)).toHaveAttribute('aria-valuetext', 'Lade Seite 8 von 8 · Kapitel: Über dem Tal · PDF-Seite 4');
+      await expect(counter(page, 'Seite 1–2 von 8')).toBeVisible();
+    } finally { unblock(); }
+    await expect(counter(page, 'Seite 7–8 von 8')).toBeVisible();
+    await expect(slider(page)).toHaveAttribute('aria-valuetext', 'Seite 8 von 8 · Kapitel: Über dem Tal · PDF-Seite 4');
+  });
+});

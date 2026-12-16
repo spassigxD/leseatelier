@@ -53,12 +53,15 @@ export function ReadingProgress({ pagination, current, requested, scope, onJump 
     return <p className="reading-progress reading-progress-unavailable">Gesamtseitenzahl nicht verfügbar</p>;
   }
 
-  const value = preview ?? current;
+  // Keep the thumb at the destination after release even when the previous
+  // spread is still on screen while the requested PDF loads.
+  const pending = preview === undefined && requested !== current;
+  const value = preview ?? requested;
   const destination = pagination.at(value)!;
   const context = `Kapitel: ${destination.chapter.title} · PDF-Seite ${destination.page}`;
   const percent = Math.round(100 * value / total);
   const exactPercent = value === total ? 100 : Math.min(percent, 99);
-  const valueText = `Seite ${value} von ${total} · ${context}`;
+  const valueText = `${pending ? 'Lade Seite' : 'Seite'} ${value} von ${total} · ${context}`;
   const pageAtX = (clientX: number, track: NonNullable<typeof drag.current>) =>
     Math.max(1, Math.min(total, Math.ceil((clientX - track.left) / track.width * total)));
 

@@ -287,7 +287,8 @@ button.current-chapter span { overflow: hidden; text-overflow: ellipsis; }
   user-select: none;
 }
 .reading-progress-rail {
-  flex: 1; min-width: 0; position: relative; height: 4px; border-radius: 4px; background: var(--control-line);
+  flex: 1; min-width: 0; position: relative; height: 4px; border-radius: 4px;
+  background: color-mix(in srgb, var(--control-line) 55%, var(--muted));
 }
 .reading-progress-fill {
   width: var(--reading-progress); height: 100%; border-radius: inherit; background: var(--accent);
