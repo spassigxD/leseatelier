@@ -30,7 +30,10 @@ try {
   }
 
   const resources = ['beispiel/ueber-dem-tal.pdf', 'pdfjs/cmaps/UniJIS-UCS2-H.bcmap'];
-  await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toBe(new URL('sw.js', target).href);
+  // A fresh worker downloads the full PDF.js precache before claiming the page.
+  await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.scriptURL), {
+    timeout: 60_000,
+  }).toBe(new URL('sw.js', target).href);
   for (const resource of resources) {
     const url = new URL(resource, target).href;
     await expect.poll(() => page.evaluate(async (key) => (await caches.match(key, { ignoreSearch: true }))?.ok, url)).toBe(true);
