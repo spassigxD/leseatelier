@@ -294,11 +294,11 @@ test('keeps the dark interface while showing original PDF colors', async ({ page
   await openDemo(page);
   const pdf = current(page).locator('canvas').first();
   const paperColor = () => pdf.evaluate((canvas: HTMLCanvasElement) => {
-    const [r, g, b] = canvas.getContext('2d')!.getImageData(8, 8, 1, 1).data;
-    return (r + g + b) / 3;
+    const [r, g, b, alpha] = canvas.getContext('2d')!.getImageData(8, 8, 1, 1).data;
+    return alpha === 255 ? (r + g + b) / 3 : Number.NaN;
   });
+  await expect.poll(paperColor).toBeGreaterThan(200);
   const original = await paperColor();
-  expect(original).toBeGreaterThan(200);
   await page.getByRole('button', { name: 'Dunkelmodus', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-paper', 'dark');
   await expect.poll(paperColor).toBeLessThan(80);

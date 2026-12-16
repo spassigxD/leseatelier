@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { PDFDocument } from 'pdf-lib';
-import { fileURLToPath } from 'node:url';
+import { readFile } from 'node:fs/promises';
 
 const reader = (page: Page) => page.getByRole('region', { name: 'PDF-Leseansicht' });
 const leaf = (page: Page, number: number) => page.locator(`[data-layer="current"] [data-pdf-page="${number}"]`);
@@ -114,11 +114,12 @@ test('marks actual text by mouse and keeps geometry through layout, dark mode an
   await page.getByRole('button', { name: 'Los', exact: true }).click();
   const title = leaf(page, 2).getByText('Der Aufbruch', { exact: true });
   const mark = leaf(page, 2).locator('[data-highlight] rect');
-  const bounds = await wordBox(title, 0, 'Der Aufbruch'.length);
-  const y = bounds.y + bounds.height / 2;
-  await page.mouse.move(bounds.x + .5, y);
+  const firstGlyph = await wordBox(title, 0, 1);
+  const lastGlyph = await wordBox(title, 'Der Aufbruc'.length, 'Der Aufbruch'.length);
+  const y = firstGlyph.y + firstGlyph.height / 2;
+  await page.mouse.move(firstGlyph.x + firstGlyph.width * .25, y);
   await page.mouse.down();
-  await page.mouse.move(bounds.x + bounds.width - .5, y, { steps: 9 });
+  await page.mouse.move(lastGlyph.x + lastGlyph.width * .75, y, { steps: 9 });
   await page.mouse.up();
   await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe('Der Aufbruch');
   await expect(progress(page, 'Seite 1–2 von 8')).toBeVisible();
@@ -187,11 +188,11 @@ test('marks a word range with touch and restores normal reading controls', async
 test('keeps the preferred tablet layout and an exact page through orientation changes', async ({ page }, info) => {
   test.skip(info.project.name !== 'tablet-chromium', 'Covers tablet portrait fallback and landscape manual switching.');
   await open(page);
-  await page.getByRole('button', { name: 'Nächste Seite', exact: true }).tap();
+  await page.getByRole('button', { name: 'Nächste Seite', exact: true }).click();
   await expect(progress(page, 'Seite 2 von 8')).toBeVisible();
   await page.setViewportSize({ width: 1180, height: 820 });
   await expect(progress(page, 'Seite 1–2 von 8')).toBeVisible();
-  await layout(page, 'Einzelseite').tap();
+  await layout(page, 'Einzelseite').click();
   await expect(progress(page, 'Seite 2 von 8')).toBeVisible();
   await page.setViewportSize({ width: 820, height: 1180 });
   await expect(layout(page, 'Doppelseite')).toHaveCount(0);
@@ -200,11 +201,11 @@ test('keeps the preferred tablet layout and an exact page through orientation ch
   await page.setViewportSize({ width: 1180, height: 820 });
   await expect(layout(page, 'Einzelseite')).toHaveAttribute('aria-pressed', 'true');
   await expect(progress(page, 'Seite 2 von 8')).toBeVisible();
-  await layout(page, 'Doppelseite').tap();
+  await layout(page, 'Doppelseite').click();
   await expect(progress(page, 'Seite 1–2 von 8')).toBeVisible();
   await chapter(page, 'Über dem Tal');
   await expect(progress(page, 'Seite 5–6 von 8')).toBeVisible();
-  await layout(page, 'Einzelseite').tap();
+  await layout(page, 'Einzelseite').click();
   await expect(progress(page, 'Seite 5 von 8')).toBeVisible();
 });
 
@@ -218,7 +219,7 @@ test('explains image-only PDFs, keeps their notes offline and removes data with 
   pdf.addPage([600, 800]).drawImage(png, { x: 40, y: 40, width: 520, height: 720 });
   await editor.locator('input[type=file]').setInputFiles([
     { name: 'Scan.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) },
-    fileURLToPath(new URL('../public/beispiel/der-aufbruch.pdf', import.meta.url)),
+    { name: 'der-aufbruch.pdf', mimeType: 'application/pdf', buffer: await readFile(new URL('../public/beispiel/der-aufbruch.pdf', import.meta.url)) },
   ]);
   await editor.getByRole('button', { name: 'Buch erstellen' }).click();
   await expect(leaf(page, 1).locator('.textLayer')).toHaveAttribute('data-text', 'empty');
@@ -252,4 +253,37 @@ test('explains image-only PDFs, keeps their notes offline and removes data with 
       count.onsuccess = () => { db.close(); resolve(count.result); };
     };
   }))).toBe(0);
+});
+
+test('upgrades the old local database without losing files, settings or reading position', async ({ page }, info) => {
+  test.skip(info.project.name !== 'desktop-chromium', 'Covers upgrading the exact prior IndexedDB schema.');
+  await page.route('**/legacy-seed', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Legacy storage fixture</title>' }));
+  await page.goto('/legacy-seed');
+  await page.evaluate(async () => {
+    const bytes = await (await fetch('/beispiel/ueber-dem-tal.pdf')).arrayBuffer();
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.open('leseatelier', 1);
+      request.onerror = () => reject(request.error);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        db.createObjectStore('books', { keyPath: 'id' }).put({
+          id: 'existing', title: 'Vorhandenes Buch', created: 1,
+          chapters: [{ id: 'local', title: 'Vorhandenes Kapitel', filename: 'ueber-dem-tal.pdf', pages: 4 }],
+        });
+        db.createObjectStore('files').put(bytes, 'local');
+        db.createObjectStore('positions').put({ chapterId: 'local', page: 2 }, 'existing');
+        const state = db.createObjectStore('state');
+        state.put('existing', 'selected');
+        state.put({ dark: true, darkPaper: false, animation: false, singlePage: true }, 'settings');
+      };
+      request.onsuccess = () => { request.result.close(); resolve(); };
+    });
+  });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Vorhandenes Buch' })).toBeVisible();
+  await expect(progress(page, 'Seite 2 von 4')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(leaf(page, 2).locator('.textLayer')).toContainText('Ein anderer Blick');
+  const dialog = await notes(page);
+  await saveNote(dialog, 'Notiz zu einem vorhandenen Buch.');
 });
