@@ -1,3 +1,28 @@
-# New repo
+# Leseatelier
+Ein ruhiger, deutschsprachiger PDF-Leseplatz als installierbare Web-App. Das integrierte Beispielbuch enthält zwei echte PDFs.
 
-This repo was created by a Cursor cloud agent.
+## Lesen
+- Wähle **PDF hinzufügen** oder ziehe eine oder mehrere PDFs in die App. Benenne die Kapitel und ordne sie per Ziehen oder Pfeiltasten im Dialog. Ein eigenes Buch kannst du später über das Menü **Buch bearbeiten** ändern oder löschen.
+- Blättere über die Lesepfeile, per Links-/Rechts-Taste oder durch Wischen. Die Kapitel in der Bibliothek und die klickbare Seitenzahl springen direkt an eine Stelle. Auf breiten Bildschirmen zeigt die Standardansicht zwei Seiten.
+- Unter **Leseeinstellungen** kannst du Dunkelmodus, Umblätteranimation und Einzelseiten wählen. Die Systemeinstellung für reduzierte Bewegung hat Vorrang vor der Animation.
+- Installiere die App über **App installieren** oder das Browsermenü. Die Installation benötigt HTTPS (lokal genügt `localhost`) und einen PWA-fähigen Browser, z. B. Edge oder Chrome unter Windows oder Safari auf iOS/iPadOS.
+
+## Lokale Daten
+Die App lädt eigene PDFs nicht hoch. PDF.js rendert sie im Browser; Dateien, Bücher, Einstellungen und Positionen liegen in IndexedDB für dieses Profil und diese Website. Ein Service Worker hält den App-Code, das Beispielbuch und die PDF-Ressourcen nach dem ersten erfolgreichen Online-Aufruf offline bereit. Private Fenster und das Löschen der Websitedaten können den Speicher leeren. Es gibt keine geräteübergreifende Synchronisierung; behalte die Original-PDFs. Für einen Import passwortgeschützter PDFs brauchst du eine entsperrte Kopie.
+
+## Entwicklung und Tests
+Voraussetzung: Node.js 22.13+ (oder eine neuere unterstützte LTS-Version).
+
+```sh
+npm ci
+npm run dev
+npm run build
+npm run preview
+```
+
+```sh
+npx playwright install --with-deps chromium firefox webkit
+npm test
+```
+
+Die Playwright-Tests verwenden die Produktionsversion und decken Desktop, Tablet- und Telefongrößen, echte PDF-Dateien, Kapitelsprünge, Umschalten der Animation, reduzierte Bewegung, gespeicherten Stand und Offline-Lesen ab. Nach Änderungen zuerst `npm run build` ausführen. Die Beispiel-PDFs lassen sich mit `npm run make:demo`, die PNG-App-Icons mit `node scripts/make-icons.mjs` neu erstellen.
