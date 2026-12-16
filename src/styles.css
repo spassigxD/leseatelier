@@ -169,7 +169,7 @@ button.current-chapter span { overflow: hidden; text-overflow: ellipsis; }
   max-width: calc(100% - 24px); background: var(--surface); border: 1px solid var(--line); box-shadow: 0 5px 16px var(--shadow);
   border-radius: 8px; font-size: 12px;
 }
-.splash { text-align: center; align-self: center; color: var(--muted); }
+.splash { text-align: center; place-self: center; max-width: 46ch; padding: 12px; color: var(--muted); }
 
 .reader { position: relative; display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); min-height: 0; min-width: 0; }
 .reader-viewport { position: relative; min-height: 0; overflow: auto; overscroll-behavior: contain; touch-action: pan-y pinch-zoom; }

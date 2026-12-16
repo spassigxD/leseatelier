@@ -255,11 +255,12 @@ test('explains image-only PDFs, keeps their notes offline and removes data with 
   }))).toBe(0);
 });
 
-test('upgrades the old local database without losing files, settings or reading position', async ({ page }, info) => {
+test('upgrades the old local database without losing files, settings or reading position', async ({ page, context }, info) => {
   test.skip(info.project.name !== 'desktop-chromium', 'Covers upgrading the exact prior IndexedDB schema.');
-  await page.route('**/legacy-seed', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Legacy storage fixture</title>' }));
-  await page.goto('/legacy-seed');
-  await page.evaluate(async () => {
+  const legacy = await context.newPage();
+  await legacy.route('**/legacy-seed', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Legacy storage fixture</title>' }));
+  await legacy.goto('/legacy-seed');
+  await legacy.evaluate(async () => {
     const bytes = await (await fetch('/beispiel/ueber-dem-tal.pdf')).arrayBuffer();
     await new Promise<void>((resolve, reject) => {
       const request = indexedDB.open('leseatelier', 1);
@@ -276,10 +277,16 @@ test('upgrades the old local database without losing files, settings or reading 
         state.put('existing', 'selected');
         state.put({ dark: true, darkPaper: false, animation: false, singlePage: true }, 'settings');
       };
-      request.onsuccess = () => { request.result.close(); resolve(); };
+      request.onsuccess = () => {
+        // Keep the connection alive like a tab running the previous reader.
+        Object.defineProperty(window, 'legacyConnection', { value: request.result });
+        resolve();
+      };
     });
   });
   await page.goto('/');
+  await expect(page.getByText('Schließe ältere Leseatelier-Tabs oder App-Fenster', { exact: false })).toBeVisible();
+  await legacy.close();
   await expect(page.getByRole('heading', { name: 'Vorhandenes Buch' })).toBeVisible();
   await expect(progress(page, 'Seite 2 von 4')).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');

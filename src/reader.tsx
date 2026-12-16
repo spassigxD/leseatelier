@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { AnnotationDialog } from './annotation-dialog';
 import { PdfShelf } from './pdf';
 import { PageCache } from './page-cache';
-import { changeAnnotations, noAnnotations, pageKey, readAnnotations, resolvePosition, type Book, type Chapter, type PageAnnotations, type Position } from './storage';
+import { changeAnnotations, noAnnotations, pageKey, readAnnotations, resolvePosition, type Book, type Chapter, type HighlightRect, type PageAnnotations, type Position } from './storage';
 import { joinWords, makeHighlight, pdfSelection, wordAtPoint, type HighlightDraft } from './text-highlight';
 
 export function useMedia(query: string) {
@@ -18,6 +18,13 @@ export function useMedia(query: string) {
   }, [query]);
   return matches;
 }
+
+// Keep stored geometry normalized, with a large enough SVG user space to
+// avoid browser subpixel rounding magnified to several pixels on paper.
+const HIGHLIGHT_VIEWBOX = 1000;
+const highlightRect = ({ x, y, width, height }: HighlightRect, index: number) => (
+  <rect key={index} x={x * HIGHLIGHT_VIEWBOX} y={y * HIGHLIGHT_VIEWBOX} width={width * HIGHLIGHT_VIEWBOX} height={height * HIGHLIGHT_VIEWBOX} />
+);
 
 function PageView({ chapter, page, cache, width, height, interactive, darkPaper, onSettled, onAspect, annotations, draft }: {
   chapter: Chapter; page: number; cache: PageCache; width: number; height: number; interactive: boolean; darkPaper: boolean;
@@ -95,11 +102,11 @@ function PageView({ chapter, page, cache, width, height, interactive, darkPaper,
         data-visible={Boolean(published && !published.error)}
       >
         <canvas ref={canvas} aria-hidden="true" />
-        {(annotations?.highlights.length || draft) ? <svg className="pdf-highlights" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
+        {(annotations?.highlights.length || draft) ? <svg className="pdf-highlights" viewBox={`0 0 ${HIGHLIGHT_VIEWBOX} ${HIGHLIGHT_VIEWBOX}`} preserveAspectRatio="none" aria-hidden="true">
           {annotations?.highlights.map(({ id, rects }) => <g key={id} data-highlight={id}>
-            {rects.map((rect, index) => <rect key={index} {...rect} />)}
+            {rects.map(highlightRect)}
           </g>)}
-          {draft && <g data-highlight-draft>{draft.rects.map((rect, index) => <rect key={index} {...rect} />)}</g>}
+          {draft && <g data-highlight-draft>{draft.rects.map(highlightRect)}</g>}
         </svg> : null}
         <div className="textLayer" ref={text} />
       </div>
@@ -176,9 +183,10 @@ function TurnSheet({ book, double, direction, onFinished }: {
       const marks = box.querySelectorAll<SVGRectElement>('[data-highlight] rect');
       if (marks.length) {
         context.fillStyle = getComputedStyle(marks[0]).fill;
+        const x = output.width / HIGHLIGHT_VIEWBOX;
+        const y = output.height / HIGHLIGHT_VIEWBOX;
         for (const mark of marks) {
-          context.fillRect(mark.x.baseVal.value * output.width, mark.y.baseVal.value * output.height,
-            mark.width.baseVal.value * output.width, mark.height.baseVal.value * output.height);
+          context.fillRect(mark.x.baseVal.value * x, mark.y.baseVal.value * y, mark.width.baseVal.value * x, mark.height.baseVal.value * y);
         }
       }
     };
@@ -299,6 +307,12 @@ export function Reader({ book, position, animate, canSpread, singlePage, darkPap
     clearMarking();
     setHint('');
   }, [settledKey, clearMarking]);
+
+  useEffect(() => {
+    if (hint !== 'Markierung gespeichert.') return;
+    const timer = window.setTimeout(() => setHint(''), 3500);
+    return () => window.clearTimeout(timer);
+  }, [hint]);
 
   const writeAnnotations = useCallback(async (page: Position, change: (previous: typeof noAnnotations) => typeof noAnnotations) => {
     const result = await changeAnnotations(book.id, page, change);

@@ -18,6 +18,7 @@ function App() {
   const [selected, setSelected] = useState(demo.id);
   const [settings, setSettings] = useState<Settings>(defaults);
   const [loaded, setLoaded] = useState(false);
+  const [libraryBlocked, setLibraryBlocked] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [sidebarHidden, setSidebarHidden] = useState(false);
   const [modal, setModal] = useState<{ type: 'edit'; book?: Book; files?: File[] } | { type: 'settings' | 'install' }>();
@@ -37,7 +38,7 @@ function App() {
   const drawerTrigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    void readLibrary().then((saved) => {
+    void readLibrary(() => setLibraryBlocked(true)).then((saved) => {
       setBooks(saved.books);
       setPositions(saved.positions);
       setSelected(saved.selected);
@@ -209,7 +210,9 @@ function App() {
         {warning && <div className="app-warning" role="status">{warning}<button className="icon-button" aria-label="Meldung schließen" onClick={() => setWarning('')}><X size={16} /></button></div>}
         {loaded ? <Reader key={book.id} book={book} position={position} animate={settings.animation && !reduced} canSpread={spreadSpace}
           singlePage={settings.singlePage} onSinglePage={(singlePage) => updateSettings({ ...settings, singlePage })}
-          darkPaper={settings.dark && settings.darkPaper} onPosition={updatePosition} /> : <p className="splash" role="status">Die Bibliothek wird geöffnet …</p>}
+          darkPaper={settings.dark && settings.darkPaper} onPosition={updatePosition} /> : <p className="splash" role="status">
+          {libraryBlocked ? 'Schließe ältere Leseatelier-Tabs oder App-Fenster, damit die lokale Bibliothek aktualisiert werden kann.' : 'Die Bibliothek wird geöffnet …'}
+        </p>}
       </main>
       {dragging && <div className="global-drop"><Upload size={30} /> PDFs hier ablegen</div>}
       {modal?.type === 'edit' && <BookEditor book={modal.book} incoming={modal.files} onClose={() => setModal(undefined)}

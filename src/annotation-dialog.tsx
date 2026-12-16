@@ -12,6 +12,7 @@ export function AnnotationDialog({ chapter, pages, initial, entries, onChange, o
 }) {
   const [page, setPage] = useState(initial);
   const [busy, setBusy] = useState(false);
+  const [drafts, setDrafts] = useState<Record<number, string>>({});
   const position = { chapterId: chapter.id, page };
   const entry = entries[pageKey(position)] ?? noAnnotations;
 
@@ -21,19 +22,20 @@ export function AnnotationDialog({ chapter, pages, initial, entries, onChange, o
       {pages.length > 1 && <div className="annotation-pages" role="group" aria-label="PDF-Seite auswählen">
         {pages.map((item) => <button key={item} className="quiet-button" aria-pressed={page === item} disabled={busy} onClick={() => setPage(item)}>Seite {item}</button>)}
       </div>}
-      <PageAnnotationsEditor key={page} entry={entry} busy={busy} onChange={async (change) => {
-        setBusy(true);
-        try { await onChange(position, change); } finally { setBusy(false); }
-      }} />
+      <PageAnnotationsEditor key={page} entry={entry} busy={busy} note={drafts[page] ?? entry.note}
+        setNote={(value) => setDrafts((all) => ({ ...all, [page]: value }))}
+        onChange={async (change) => {
+          setBusy(true);
+          try { await onChange(position, change); } finally { setBusy(false); }
+        }} />
       <p className="annotation-local">Notizen und Markierungen bleiben in diesem Browser.</p>
     </Dialog>
   );
 }
 
-function PageAnnotationsEditor({ entry, busy, onChange }: {
-  entry: Content; busy: boolean; onChange: (modify: (previous: Content) => Content) => Promise<void>;
+function PageAnnotationsEditor({ entry, busy, note, setNote, onChange }: {
+  entry: Content; busy: boolean; note: string; setNote: (value: string) => void; onChange: (modify: (previous: Content) => Content) => Promise<void>;
 }) {
-  const [note, setNote] = useState(entry.note);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 

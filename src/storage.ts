@@ -32,7 +32,7 @@ interface Library extends DBSchema {
 }
 
 let connection: ReturnType<typeof openDB<Library>> | undefined;
-function database() {
+function database(onBlocked?: () => void) {
   return connection ??= openDB<Library>('leseatelier', 2, {
     upgrade(db, oldVersion) {
       if (oldVersion < 1) {
@@ -45,6 +45,7 @@ function database() {
         db.createObjectStore('annotations', { keyPath: ['bookId', 'chapterId', 'page'] }).createIndex('book', 'bookId');
       }
     },
+    blocked() { onBlocked?.(); },
     blocking(_currentVersion, _blockedVersion, event) {
       (event.target as IDBDatabase).close();
       connection = undefined;
@@ -56,8 +57,8 @@ function database() {
   });
 }
 
-export async function readLibrary() {
-  const db = await database();
+export async function readLibrary(onBlocked?: () => void) {
+  const db = await database(onBlocked);
   const tx = db.transaction(['books', 'positions', 'state']);
   const [books, keys, values, selected, stored] = await Promise.all([
     tx.objectStore('books').getAll(),
