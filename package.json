@@ -7,13 +7,14 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:pages": "tsc && vite build --mode github-pages",
     "preview": "vite preview",
     "test": "playwright test",
     "make:demo": "node scripts/make-demo.mjs"
   },
   "repository": {
     "type": "git",
-    "url": "https://origin.cursor.com/git/fynn-passig/tmp-adba8c1872088981.git"
+    "url": "https://github.com/spassigxD/leseatelier.git"
   },
   "keywords": [],
   "author": "",

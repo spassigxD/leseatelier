@@ -18,8 +18,8 @@ export const demo: Book = {
   title: 'Wanderungen im Morgenlicht',
   created: 0,
   chapters: [
-    { id: 'aufbruch', title: 'Der Aufbruch', filename: 'der-aufbruch.pdf', pages: 4, url: '/beispiel/der-aufbruch.pdf' },
-    { id: 'tal', title: 'Über dem Tal', filename: 'ueber-dem-tal.pdf', pages: 4, url: '/beispiel/ueber-dem-tal.pdf' },
+    { id: 'aufbruch', title: 'Der Aufbruch', filename: 'der-aufbruch.pdf', pages: 4, url: `${import.meta.env.BASE_URL}beispiel/der-aufbruch.pdf` },
+    { id: 'tal', title: 'Über dem Tal', filename: 'ueber-dem-tal.pdf', pages: 4, url: `${import.meta.env.BASE_URL}beispiel/ueber-dem-tal.pdf` },
   ],
 };
 

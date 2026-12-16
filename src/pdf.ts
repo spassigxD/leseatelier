@@ -4,7 +4,7 @@ import { readFile, type Chapter } from './storage';
 
 GlobalWorkerOptions.workerSrc = worker;
 
-const pdfAssets = new URL('/pdfjs/', window.location.origin);
+const pdfAssets = new URL(`${import.meta.env.BASE_URL}pdfjs/`, window.location.origin);
 const options = {
   cMapUrl: new URL('cmaps/', pdfAssets).href,
   cMapPacked: true,
