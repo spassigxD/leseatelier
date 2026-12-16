@@ -45,7 +45,12 @@ try {
   if (await drawer.getAttribute('aria-expanded') === 'false') await drawer.click();
   await page.getByRole('navigation', { name: 'Kapitel' }).getByRole('button', { name: /Über dem Tal/ }).click();
   await expect(spread.locator('.textLayer').first()).toContainText('Über dem Tal');
-  console.log(`Verified ${target.href}: PDFs render, PWA assets stay in scope, and chapter navigation works offline.`);
+  const progress = page.getByRole('slider', { name: 'Lesefortschritt' });
+  await expect(progress).toHaveValue('5');
+  await progress.press('Home');
+  await expect(progress).toHaveValue('1');
+  await expect(spread.locator('.textLayer').first()).toContainText('Wanderungen');
+  console.log(`Verified ${target.href}: real PDFs, PWA scope, offline chapter navigation and progress seeking.`);
 } finally {
   await browser.close();
 }

@@ -128,9 +128,15 @@ export async function deleteBook(book: Book) {
   ]);
 }
 
+export function chapterPageCount(chapter: Chapter) {
+  return Number.isSafeInteger(chapter.pages) && chapter.pages > 0 ? chapter.pages : 0;
+}
+
 export function resolvePosition(book: Book, candidate?: Position) {
   const index = Math.max(0, book.chapters.findIndex(({ id }) => id === candidate?.chapterId));
   const chapter = book.chapters[index];
-  const page = chapter.id === candidate?.chapterId ? Math.max(1, Math.min(candidate.page, chapter.pages)) : 1;
-  return { index, chapter, page, offset: book.chapters.slice(0, index).reduce((sum, item) => sum + item.pages, 0) };
+  const count = chapterPageCount(chapter);
+  const page = chapter.id === candidate?.chapterId && Number.isSafeInteger(candidate.page)
+    ? Math.max(1, Math.min(candidate.page, count || candidate.page)) : 1;
+  return { index, chapter, page, offset: book.chapters.slice(0, index).reduce((sum, item) => sum + chapterPageCount(item), 0) };
 }

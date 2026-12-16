@@ -1,11 +1,12 @@
 import { BookOpen, ChevronLeft, ChevronRight, CircleAlert, Highlighter, LoaderCircle, Minus, Plus, Square, StickyNote } from 'lucide-react';
 import { TextLayer, type PDFPageProxy, type PageViewport } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { AnnotationDialog } from './annotation-dialog';
 import { PdfShelf } from './pdf';
 import { PageCache } from './page-cache';
 import { PageMotion, type Direction } from './page-motion';
-import { changeAnnotations, noAnnotations, pageKey, readAnnotations, resolvePosition, type Book, type Chapter, type HighlightRect, type PageAnnotations, type Position } from './storage';
+import { bookPagination, ReadingProgress } from './reading-progress';
+import { changeAnnotations, chapterPageCount, noAnnotations, pageKey, readAnnotations, resolvePosition, type Book, type Chapter, type HighlightRect, type PageAnnotations, type Position } from './storage';
 import { joinWords, makeHighlight, pdfSelection, wordAtPoint, type HighlightDraft } from './text-highlight';
 
 export function useMedia(query: string) {
@@ -135,22 +136,23 @@ function PageView({ chapter, page, cache, width, height, interactive, darkPaper,
 
 function displayAt(book: Book, position: Position | undefined, double: boolean) {
   const info = resolvePosition(book, position);
-  const first = double ? info.page - ((info.page - 1) % 2) : info.page;
-  const last = double ? Math.min(first + 1, info.chapter.pages) : first;
+  const count = chapterPageCount(info.chapter);
+  const first = double && count ? info.page - ((info.page - 1) % 2) : info.page;
+  const last = double && count ? Math.min(first + 1, count) : first;
   return { ...info, first, last, key: `${info.chapter.id}:${first}:${double}` };
 }
 type Display = ReturnType<typeof displayAt>;
 
 function adjacent(book: Book, display: Display, double: boolean, direction: Direction): Position | undefined {
   if (direction === 'next') {
-    if (display.last < display.chapter.pages) return { chapterId: display.chapter.id, page: display.last + 1 };
+    if (display.last < chapterPageCount(display.chapter)) return { chapterId: display.chapter.id, page: display.last + 1 };
     const next = book.chapters[display.index + 1];
     return next && { chapterId: next.id, page: 1 };
   }
   const chapter = display.first > 1 ? display.chapter : book.chapters[display.index - 1];
   if (!chapter) return;
-  const page = display.first > 1 ? display.first - 1 : chapter.pages;
-  return { chapterId: chapter.id, page: double && page % 2 === 0 ? page - 1 : page };
+  const page = display.first > 1 ? display.first - 1 : chapterPageCount(chapter) || 1;
+  return { chapterId: chapter.id, page: double && chapterPageCount(chapter) && page % 2 === 0 ? page - 1 : page };
 }
 
 function Spread({ display, role, exposed, double, cache, width, height, darkPaper, onSettled, onAspect, annotations, draft, roomy, singleZoom }: {
@@ -217,17 +219,17 @@ export function Reader({ book, position, animate, canSpread, singlePage, dark, d
   const status = previous ? 'loading' : undefined;
   const visible = previous ?? settled;
   const animated = animate && zoom === 0;
-  const targets = {
-    next: animated ? adjacent(book, visible, double, 'next') : undefined,
-    prev: animated ? adjacent(book, visible, double, 'prev') : undefined,
-  };
+  const next = adjacent(book, visible, double, 'next');
+  const prev = adjacent(book, visible, double, 'prev');
+  const targets = { next: animated ? next : undefined, prev: animated ? prev : undefined };
   const neighbors = {
     next: targets.next && displayAt(book, targets.next, double),
     prev: targets.prev && displayAt(book, targets.prev, double),
   };
-  const total = book.chapters.reduce((sum, chapter) => sum + chapter.pages, 0);
-  const globalFirst = visible.offset + visible.first;
-  const globalLast = visible.offset + visible.last;
+  const pagination = useMemo(() => bookPagination(book.chapters), [book.chapters]);
+  const shownOffset = pagination ? visible.offset : 0;
+  const shownFirst = shownOffset + visible.first;
+  const shownLast = shownOffset + visible.last;
   // Keep the open book the same size between leaves; mixed-size PDFs fit
   // inside it. The next spread doesn't resize when it becomes current.
   const aspect = spreadAspect ?? 528 / 672;
@@ -346,17 +348,11 @@ export function Reader({ book, position, animate, canSpread, singlePage, dark, d
   useLayoutEffect(() => () => { singleMotion.reset(); spreadMotion.reset(); }, [singleMotion, spreadMotion]);
 
   const jump = useCallback((number: number) => {
-    const requested = Math.max(1, Math.min(number, total));
-    let remaining = requested;
-    for (const chapter of book.chapters) {
-      if (remaining <= chapter.pages) {
-        motion.reset();
-        onPosition({ chapterId: chapter.id, page: remaining });
-        return;
-      }
-      remaining -= chapter.pages;
-    }
-  }, [book, motion, onPosition, total]);
+    const target = pagination?.at(number);
+    if (!target || (target.chapter.id === targetId && target.page === targetPage)) return;
+    motion.reset();
+    onPosition({ chapterId: target.chapter.id, page: target.page });
+  }, [motion, onPosition, pagination, targetId, targetPage]);
 
   const step = useCallback((direction: Direction) => {
     if (status) return;
@@ -390,7 +386,8 @@ export function Reader({ book, position, animate, canSpread, singlePage, dark, d
 
   const [editingPage, setEditingPage] = useState(false);
   const [requestedPage, setRequestedPage] = useState('');
-  const label = `Seite ${globalFirst}${globalLast !== globalFirst ? `–${globalLast}` : ''} von ${total}`;
+  const shownTotal = pagination?.total || chapterPageCount(visible.chapter);
+  const label = `${pagination ? 'Seite' : 'PDF-Seite'} ${shownFirst}${shownLast !== shownFirst ? `–${shownLast}` : ''}${shownTotal ? ` von ${shownTotal}` : ''}`;
   const spreadLayerProps = { double, cache, width, height, darkPaper, onSettled, annotations, draft };
   const layerProps = double ? spreadLayerProps : { ...spreadLayerProps, ...space, roomy: canSpread, singleZoom: ZOOM_LEVELS[zoom] };
   const prefetched = !double || spreadWarm ? [neighbors.next, neighbors.prev] : [];
@@ -483,7 +480,7 @@ export function Reader({ book, position, animate, canSpread, singlePage, dark, d
       >
         <div className="reader-sizing" data-single={!double}>
           <div className={`book${double ? ' spread-book' : ' single-book'}`} ref={spread}
-            data-can-prev={!status && globalFirst > 1} data-can-next={!status && globalLast < total}
+            data-can-prev={!status && Boolean(prev)} data-can-next={!status && Boolean(next)}
             style={{ '--leaf-w': `${width}px`, '--leaf-h': `${height}px`, '--stage-h': `${space.height}px` } as CSSProperties}
             onPointerDown={(event) => {
               mouse.current = event.pointerType === 'mouse' && event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
@@ -515,6 +512,8 @@ export function Reader({ book, position, animate, canSpread, singlePage, dark, d
         </div>
       </div>
       <div className="reader-footer">
+        <ReadingProgress pagination={pagination} current={visible.offset + visible.page} requested={settled.offset + settled.page}
+          scope={`${space.width}:${double}:${targetId}:${targetPage}`} onJump={jump} />
         <div className="annotation-controls" role="group" aria-label="Anmerkungen">
           <button className="reader-tool" aria-label="Seitennotizen und Markierungen" title="Seitennotizen und Markierungen öffnen"
             disabled={Boolean(status) || annotationStatus !== 'ready'} onClick={() => { clearMarking(); setHint(''); setNotesOpen(true); }}>
@@ -530,20 +529,17 @@ export function Reader({ book, position, animate, canSpread, singlePage, dark, d
             onClick={() => { clearMarking(); setHint(''); }}>×</button>}
         </div>
         <div className="page-controls" role="group" aria-label="Seitennavigation">
-          <button className="icon-button page-arrow" aria-label="Vorherige Seite" title="Vorherige Seite (←)" disabled={globalFirst === 1 || Boolean(status)} onClick={() => step('prev')}><ChevronLeft size={21} /></button>
-          <div className="book-progress">
-            <div className="page-count">
-            {editingPage ? (
+          <button className="icon-button page-arrow" aria-label="Vorherige Seite" title="Vorherige Seite (←)" disabled={!prev || Boolean(status)} onClick={() => step('prev')}><ChevronLeft size={21} /></button>
+          <div className="page-count">
+            {!pagination || pagination.total === 1 ? <span className="page-count-static">{label}</span> : editingPage ? (
               <form onSubmit={(event) => { event.preventDefault(); if (requestedPage) jump(Number(requestedPage)); setEditingPage(false); }}>
-                <input aria-label="Seite eingeben" autoFocus type="number" min={1} max={total} value={requestedPage} onChange={(event) => setRequestedPage(event.target.value)}
+                <input aria-label="Seite eingeben" autoFocus type="number" min={1} max={pagination.total} value={requestedPage} onChange={(event) => setRequestedPage(event.target.value)}
                   onKeyDown={(event) => { if (event.key === 'Escape') setEditingPage(false); }} />
                 <button type="submit" className="text-button">Los</button>
               </form>
             ) : <button className="text-button" aria-label={`Zu Seite springen (${label})`} onClick={() => { setRequestedPage(String(visible.offset + visible.page)); setEditingPage(true); }}>{label}</button>}
-            </div>
-            <progress aria-label="Lesefortschritt" value={globalLast} max={total} />
           </div>
-          <button className="icon-button page-arrow" aria-label="Nächste Seite" title="Nächste Seite (→)" disabled={globalLast === total || Boolean(status)} onClick={() => step('next')}><ChevronRight size={21} /></button>
+          <button className="icon-button page-arrow" aria-label="Nächste Seite" title="Nächste Seite (→)" disabled={!next || Boolean(status)} onClick={() => step('next')}><ChevronRight size={21} /></button>
         </div>
         <div className="reader-view-controls">
           {canSpread ? <div className="layout-controls" role="group" aria-label="Seitenansicht">

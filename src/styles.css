@@ -275,12 +275,58 @@ button.current-chapter span { overflow: hidden; text-overflow: ellipsis; }
 
 .reader-footer {
   position: relative; z-index: 4; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; min-height: 55px;
-  padding: 4px max(16px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  padding: 0 max(16px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   border-top: 1px solid var(--line); background: var(--surface);
+}
+.reading-progress {
+  --progress-side: 7px;
+  --progress-label: 38px;
+  position: relative; grid-column: 1 / -1; grid-row: 1; justify-self: center;
+  width: min(100%, 740px); height: 26px; display: flex; align-items: center; gap: 7px;
+  padding-inline: var(--progress-side) 0;
+  user-select: none;
+}
+.reading-progress-rail {
+  flex: 1; min-width: 0; position: relative; height: 4px; border-radius: 4px; background: var(--control-line);
+}
+.reading-progress-fill {
+  width: var(--reading-progress); height: 100%; border-radius: inherit; background: var(--accent);
+}
+.reading-progress-thumb {
+  position: absolute; top: 50%; left: var(--reading-progress); transform: translate(-50%, -50%);
+  width: 12px; height: 12px; border-radius: 50%; background: var(--accent);
+  border: 1px solid var(--surface);
+}
+.reading-progress-input {
+  position: absolute; z-index: 1; inset: 0 auto 0 0; width: calc(100% - var(--progress-label)); height: 100%;
+  margin: 0; opacity: 0; cursor: pointer; touch-action: none;
+}
+.reading-progress:has(.reading-progress-input:focus-visible) .reading-progress-thumb {
+  outline: 2px solid var(--focus); outline-offset: 2px;
+}
+.reading-progress-percent {
+  flex: 0 0 calc(var(--progress-label) - 7px); text-align: end;
+  color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.reading-progress-preview {
+  position: absolute; z-index: 2; bottom: calc(100% + 15px);
+  left: clamp(min(115px, 50%), var(--reading-progress), max(50%, calc(100% - 115px)));
+  transform: translateX(-50%); width: min(230px, 100%); pointer-events: none;
+  padding: 8px 11px; border: 1px solid var(--control-line); border-radius: 5px;
+  color: var(--ink); background: var(--surface); box-shadow: 0 4px 14px var(--shadow);
+  text-align: center; font-size: 12px; line-height: 1.4; font-variant-numeric: tabular-nums;
+}
+.reading-progress-preview strong, .reading-progress-preview span {
+  display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.reading-progress-preview span { color: var(--muted); margin-top: 1px; }
+.reading-progress-unavailable {
+  justify-content: center; color: var(--muted); font-size: 11px; padding: 0;
 }
 .annotation-controls, .layout-controls, .reader-view-controls, .zoom-controls {
   display: flex; align-items: center;
 }
+.annotation-controls, .page-controls, .reader-view-controls { grid-row: 2; }
 .annotation-controls, .reader-view-controls { gap: 5px; }
 .reader-view-controls { justify-self: end; }
 .layout-controls { gap: 2px; border-right: 1px solid var(--line); padding-right: 6px; }
@@ -304,8 +350,9 @@ button.current-chapter span { overflow: hidden; text-overflow: ellipsis; }
 }
 .page-controls { grid-column: 2; display: flex; align-items: center; gap: 6px; }
 .page-arrow.icon-button { color: var(--ink); height: 42px; }
-.book-progress { display: grid; place-items: center; gap: 2px; min-width: 104px; }
 .page-count, .page-count form { display: flex; align-items: center; justify-content: center; max-width: 100%; gap: 4px; }
+.page-count { min-width: 104px; }
+.page-count-static { font-size: 12px; font-variant-numeric: tabular-nums; }
 .text-button {
   padding: 3px 4px; border: 0; border-radius: 4px; min-height: 28px; background: transparent;
   color: var(--ink); font-size: 12px; font-weight: 530; font-variant-numeric: tabular-nums; white-space: nowrap;
@@ -314,10 +361,6 @@ button.current-chapter span { overflow: hidden; text-overflow: ellipsis; }
 .page-count input {
   width: 59px; padding: 3px 4px; background: var(--field); border: 1px solid var(--control-line); border-radius: 4px; color: var(--ink); font-size: 13px;
 }
-progress { display: block; width: 68%; height: 2px; appearance: none; border: none; border-radius: 5px; overflow: hidden; background: var(--line); }
-progress::-webkit-progress-bar { background: var(--line); }
-progress::-webkit-progress-value { background: var(--accent); border-radius: 5px; }
-progress::-moz-progress-bar { background: var(--accent); border-radius: 5px; }
 .zoom-controls .icon-button { width: 35px; height: 40px; }
 .zoom-value { min-width: 43px; }
 
@@ -419,13 +462,14 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 5px; }
 @media (max-width: 1100px) {
   .reader-footer { grid-template-columns: minmax(0, 1fr) auto; gap: 2px; }
   .reader-view-controls { display: contents; }
-  .annotation-controls { grid-column: 1; grid-row: 1; }
-  .layout-controls { grid-column: 2; grid-row: 1; justify-self: end; padding-right: 0; border-right: 0; }
-  .page-controls { grid-column: 1; grid-row: 2; justify-self: center; }
-  .zoom-controls { grid-column: 2; grid-row: 2; justify-self: end; }
+  .annotation-controls { grid-column: 1; grid-row: 2; }
+  .layout-controls { grid-column: 2; grid-row: 2; justify-self: end; padding-right: 0; border-right: 0; }
+  .page-controls { grid-column: 1; grid-row: 3; justify-self: center; }
+  .zoom-controls { grid-column: 2; grid-row: 3; justify-self: end; }
 }
 @media (pointer: coarse) {
   .reader-tool, .annotation-list button { min-height: 44px; }
+  .reading-progress { height: 32px; }
 }
 @media (max-width: 674px) {
   .topbar { min-height: calc(61px + env(safe-area-inset-top)); gap: 6px; padding-inline: max(5px, env(safe-area-inset-left)) max(5px, env(safe-area-inset-right)); }
@@ -437,7 +481,7 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 5px; }
   .annotation-controls { grid-column: 1 / -1; justify-content: center; }
   .page-controls { gap: 0; min-width: 0; }
   .page-arrow.icon-button { width: 39px; height: 44px; }
-  .book-progress { min-width: 84px; }
+  .page-count { min-width: 84px; }
   .zoom-controls { grid-column: 2; border-left: 1px solid var(--line); padding-left: 3px; }
   .zoom-controls .icon-button { width: 36px; height: 44px; }
   .dialog-inner { padding: 15px; }
@@ -447,6 +491,11 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 5px; }
 @media (max-width: 350px) {
   .topbar .icon-button { width: 36px; }
   .edit-chapter-index { display: none; }
+}
+@media (forced-colors: active) {
+  .reading-progress-rail { background: Canvas; border: 1px solid ButtonText; }
+  .reading-progress-fill, .reading-progress-thumb { forced-color-adjust: none; background: Highlight; }
+  .reading-progress:has(.reading-progress-input:focus-visible) .reading-progress-thumb { outline-color: Highlight; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; scroll-behavior: auto !important; }
