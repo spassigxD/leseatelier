@@ -68,14 +68,29 @@ test('renders real PDF pages, turns them and opens the selected chapter', async 
   expect(ink).toBeGreaterThan(30);
   await expect(count(page, single ? 'Seite 1 von 8' : 'Seite 1–2 von 8')).toBeVisible();
 
+  if (!single) {
+    // Observe the actual animation at launch; the short turn can finish
+    // before successive Playwright round trips under a parallel browser run.
+    await spreadBook(page).evaluate((book: HTMLElement) => {
+      const observer = new MutationObserver(() => {
+        const face = book.querySelector('[data-spread-face="front"]');
+        const frames = face?.getAnimations().flatMap(({ effect }) =>
+          effect instanceof KeyframeEffect ? effect.getKeyframes() : []);
+        if (face?.querySelector('[data-pdf-page="2"][data-rendered="true"]')
+          && frames?.some(({ transform }) => /^(rotatey|matrix3d)\(/i.test(String(transform)))) {
+          book.dataset.testTurned = 'true';
+          observer.disconnect();
+        }
+      });
+      observer.observe(book, { attributes: true, subtree: true });
+    });
+  }
   await next(page).click();
   if (single) {
     await expect(stage(page)).toHaveAttribute('data-single-phase', 'settling');
     await expect(movingFace(page)).toHaveCount(0);
   } else {
-    await expect(spreadBook(page)).toHaveAttribute('data-turn', 'playing');
-    await expect(movingFace(page).locator('[data-pdf-page="2"][data-rendered="true"]')).toBeVisible();
-    await expect.poll(() => movingFace(page).evaluate((element) => getComputedStyle(element).transform)).toMatch(/^matrix3d/);
+    await expect(spreadBook(page)).toHaveAttribute('data-test-turned', 'true');
   }
   await expect(current(page).locator('[data-rendered="true"]').first()).toBeVisible();
   await expect(count(page, single ? 'Seite 2 von 8' : 'Seite 3–4 von 8')).toBeVisible();
