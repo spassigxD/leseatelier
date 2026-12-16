@@ -4,7 +4,7 @@ const browser = await chromium.launch({ headless: !process.argv.includes('--head
 const url = process.env.READER_URL || 'http://127.0.0.1:4173/';
 const percentile = (samples, ratio) => {
   const sorted = [...samples].sort((a, b) => a - b);
-  return Number(sorted[Math.ceil(sorted.length * ratio) - 1].toFixed(1));
+  return sorted.length ? Number(sorted[Math.ceil(sorted.length * ratio) - 1].toFixed(1)) : null;
 };
 
 async function measureSingle(input) {
@@ -39,7 +39,7 @@ async function measureSingle(input) {
             const x = new DOMMatrixReadOnly(getComputedStyle(leaf).transform).m41;
             if (Math.abs(x) > 1 && !measure.movedAt) measure.movedAt = performance.now();
             if (measure.movedAt) measure.frames.push(timestamp);
-            if (stage.querySelector(`[data-layer="current"] [data-pdf-page="${target}"]`) && !stage.dataset.singlePhase) {
+            if (measure.movedAt && stage.querySelector(`[data-layer="current"] [data-pdf-page="${target}"]`) && !stage.dataset.singlePhase) {
               measure.settledAt = performance.now();
               return;
             }
@@ -60,7 +60,7 @@ async function measureSingle(input) {
         }
         await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       } else if (input === 'keys') await page.keyboard.press(sign === -1 ? 'ArrowRight' : 'ArrowLeft');
-      else await page.mouse.click(x, Math.round(box.y + box.height * .9));
+      else await page.mouse.click(x, Math.round(box.y + 32));
       await page.waitForFunction(() => window.turnMeasurement?.settledAt > 0);
       turns.push(await page.evaluate(() => window.turnMeasurement));
     }
@@ -87,7 +87,7 @@ function cadence(turns, keep) {
   });
   return {
     intervals: intervals.length,
-    averageHz: Number((1000 * intervals.length / intervals.reduce((sum, duration) => sum + duration, 0)).toFixed(1)),
+    averageHz: intervals.length ? Number((1000 * intervals.length / intervals.reduce((sum, duration) => sum + duration, 0)).toFixed(1)) : null,
     p95Ms: percentile(intervals, .95),
     longestMs: percentile(intervals, 1),
     above25Ms: intervals.filter((value) => value > 25).length,
