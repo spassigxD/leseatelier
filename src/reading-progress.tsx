@@ -3,7 +3,7 @@ import { chapterPageCount, type Chapter } from './storage';
 
 export function bookPagination(chapters: Chapter[]) {
   let total = 0;
-  const sections = [];
+  const sections: { chapter: Chapter; offset: number; end: number }[] = [];
   for (const chapter of chapters) {
     const count = chapterPageCount(chapter);
     if (!count) return;

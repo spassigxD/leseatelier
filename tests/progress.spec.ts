@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { PDFDocument } from 'pdf-lib';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const slider = (page: Page) => page.getByRole('slider', { name: 'Lesefortschritt' });
@@ -66,7 +67,7 @@ test('keyboard and accessible value follow unequal chapters, direct navigation, 
   const short = await PDFDocument.create();
   short.addPage();
   await dialog.locator('input[type=file]').setInputFiles([
-    demoFile('der-aufbruch'),
+    { name: 'Der Aufbruch.pdf', mimeType: 'application/pdf', buffer: await readFile(demoFile('der-aufbruch')) },
     { name: 'Epilog.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await short.save()) },
   ]);
   await dialog.getByRole('textbox', { name: 'Buchtitel' }).fill('Vier Seiten und ein Epilog');
