@@ -101,13 +101,21 @@ test('keyboard and accessible value follow unequal chapters, direct navigation, 
 });
 
 test('touch tap, drag, and cancellation work at phone and landscape-tablet widths', async ({ page, context }, info) => {
-  test.skip(!['phone-chromium', 'tablet-chromium'].includes(info.project.name), 'Realistic touch input through Chromium CDP.');
+  test.skip(!['phone-chromium', 'tablet-chromium', 'phone-webkit'].includes(info.project.name), 'Touch devices only.');
   const double = info.project.name === 'tablet-chromium';
   if (double) await page.setViewportSize({ width: 1180, height: 820 });
+  const cdp = info.project.name === 'phone-webkit' ? undefined : await context.newCDPSession(page);
+  if (double) await cdp!.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   await openDemo(page);
-  const cdp = await context.newCDPSession(page);
   const start = await railPoint(page, .28);
   const end = await railPoint(page, .70);
+  if (!cdp) {
+    // Playwright's WebKit API emits taps but doesn't expose a touch-move stream.
+    await page.touchscreen.tap(end.x, end.y);
+    await expect(counter(page, 'Seite 6 von 8')).toBeVisible();
+    await expect(slider(page)).toHaveValue('6');
+    return;
+  }
   const send = (type: 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel', point?: { x: number; y: number }) =>
     cdp.send('Input.dispatchTouchEvent', { type, touchPoints: point ? [point] : [] });
   await send('touchStart', start);
@@ -123,7 +131,8 @@ test('touch tap, drag, and cancellation work at phone and landscape-tablet width
   await send('touchEnd');
   await expect(counter(page, double ? 'Seite 5–6 von 8' : 'Seite 6 von 8')).toBeVisible();
   await expect(slider(page)).toHaveValue('6');
-  await page.touchscreen.tap(start.x, start.y);
+  await send('touchStart', start);
+  await send('touchEnd');
   await expect(slider(page)).toHaveValue('3');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
