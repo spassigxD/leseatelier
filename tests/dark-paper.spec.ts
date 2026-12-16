@@ -63,10 +63,27 @@ test('darkens paper and lightens text without recoloring photos, vector fills or
   expect(await sample(right, vector)).toEqual(vectorOriginal);
   expect(await sample(scan, scanPoints)).toEqual(scannedOriginal);
 
+  // Hold a late frame of the real turn so both its painted back and final
+  // handoff can be sampled even when browser test workers are contending.
+  await book.evaluate((node) => {
+    const observer = new MutationObserver(() => {
+      if (node.getAttribute('data-turn') !== 'playing') return;
+      const animations = Array.from(node.querySelectorAll('[data-spread-face]')).flatMap((face) => face.getAnimations());
+      if (animations.length !== 2) return;
+      observer.disconnect();
+      for (const animation of animations) {
+        animation.pause();
+        animation.currentTime = Number(animation.effect?.getComputedTiming().duration) * .8;
+      }
+    });
+    observer.observe(node, { attributes: true, subtree: true });
+  });
   await page.getByRole('button', { name: 'Nächste Seite', exact: true }).click();
   await expect(book).toHaveAttribute('data-turn', 'playing');
   await expect(book.locator('[data-spread-face="back"] [data-pdf-page="3"]')).toBeVisible();
   expect(await sample(book.locator('[data-spread-face="back"] canvas'), scanPoints)).toEqual(scannedOriginal);
+  await book.evaluate((node) => node.querySelectorAll('[data-spread-face]')
+    .forEach((face) => face.getAnimations().forEach((animation) => animation.play())));
   await expect(page.getByRole('button', { name: 'Zu Seite springen (Seite 3–4 von 4)' })).toBeVisible();
   expect(await sample(canvas(3), scanPoints)).toEqual(scannedOriginal);
   expect(await sample(canvas(4), [paper])).toEqual([[36, 35, 33, 255]]);
